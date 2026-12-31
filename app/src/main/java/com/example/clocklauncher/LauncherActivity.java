@@ -28,7 +28,7 @@ import androidx.viewpager2.widget.ViewPager2;
 /**
  * 手机默认桌面 Launcher 主入口：
  * 1. 默认展示 StandbyClockView (待机桌面时钟，Page 1)
- * 2. 支持手指右滑（或左滑/上滑/底部点击）无缝呼出 AppDrawerView (应用列表，Page 0)
+ * 2. 右滑或上滑进入应用列表，左滑进入系统仪表盘。
  * 3. 承接系统 HOME 键与返回键行为：在应用列表按返回或HOME自动回退至时钟，在时钟界面不退出
  * 4. 内置一键“设为系统默认桌面”完整引导与状态检测
  * 5. 支持长按呼出桌面时钟全套定制设置 (颜色、组件开关、天气城市、夜间模式)
@@ -39,12 +39,61 @@ public class LauncherActivity extends AppCompatActivity {
     private static final int PAGE_CLOCK = 1;
     /** 应用列表页（显示状态栏）。 */
     private static final int PAGE_DRAWER = 0;
-    /** 应用列表页状态栏配色，与列表头部渐变起始色保持一致。 */
-    private static final int DRAWER_STATUS_BAR_COLOR = 0xFF1B2232;
+    private static final int PAGE_SYSTEM = 2;
+    /** 应用列表页状态栏配色，与列表背景保持一致。 */
+    private static final int DRAWER_STATUS_BAR_COLOR = DrawerUi.BG;
 
     private ViewPager2 viewPager;
     private StandbyClockView standbyClockView;
     private AppDrawerView appDrawerView;
+    private SystemDashboardView dashboard;
+    private boolean foreground;
+    private boolean screenOn;
+    private boolean sampling;
+    private boolean touching;
+    private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            screenOn = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
+            syncPages();
+        }
+    };
+
+    private final Runnable advancePage = () -> {
+        if (!sampling || !hasWindowFocus() || touching || viewPager.getScrollState() != ViewPager2.SCROLL_STATE_IDLE) return;
+        if (viewPager.getCurrentItem() == PAGE_SYSTEM) viewPager.setCurrentItem(PAGE_CLOCK, true);
+        else if (viewPager.getCurrentItem() == PAGE_CLOCK && !standbyClockView.isNight()) {
+            viewPager.setCurrentItem(PAGE_SYSTEM, true);
+        }
+    };
+
+    private void schedulePageChange() {
+        viewPager.removeCallbacks(advancePage);
+        if (!sampling || !hasWindowFocus() || touching || viewPager.getCurrentItem() == PAGE_DRAWER) return;
+        boolean cycle = prefs.getBoolean(DesktopConfig.KEY_CYCLE, false);
+        if (cycle || (viewPager.getCurrentItem() == PAGE_SYSTEM && prefs.getBoolean(DesktopConfig.KEY_RETURN, false))) {
+            viewPager.postDelayed(advancePage, 60_000L);
+        }
+    }
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        int action = event.getActionMasked();
+        touching = action != android.view.MotionEvent.ACTION_UP && action != android.view.MotionEvent.ACTION_CANCEL;
+        if (action != android.view.MotionEvent.ACTION_MOVE) schedulePageChange();
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void syncPages() {
+        boolean active = foreground && screenOn;
+        int page = viewPager.getCurrentItem();
+        if (active != sampling) {
+            sampling = active;
+            if (active) standbyClockView.onResume(); else standbyClockView.onPause();
+        }
+        standbyClockView.setPageActive(active && page == PAGE_CLOCK);
+        appDrawerView.setPageActive(active && page == PAGE_DRAWER);
+        dashboard.setActive(active && page == PAGE_SYSTEM);
+        schedulePageChange();
+    }
     private SharedPreferences prefs;
 
     private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
@@ -67,6 +116,9 @@ public class LauncherActivity extends AppCompatActivity {
 
         standbyClockView = new StandbyClockView(this);
         appDrawerView = new AppDrawerView(this);
+        appDrawerView.setPageActive(false);
+        dashboard = new SystemDashboardView(this);
+        dashboard.setOnBack(() -> viewPager.setCurrentItem(PAGE_CLOCK, true));
 
         setupListeners();
         setupViewPager();
@@ -98,7 +150,7 @@ public class LauncherActivity extends AppCompatActivity {
         if (Build.VERSION.SDK_INT < 21) return;
         Window window = getWindow();
         View decor = window.getDecorView();
-        if (page == PAGE_CLOCK) {
+        if (page != PAGE_DRAWER) {
             decor.setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                             | View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -128,6 +180,15 @@ public class LauncherActivity extends AppCompatActivity {
 
     private void setupListeners() {
         standbyClockView.setOnClockActionListener(new StandbyClockView.OnClockActionListener() {
+            @Override public void onOpenDashboard() {
+                viewPager.setCurrentItem(PAGE_SYSTEM, true);
+            }
+
+            @Override public void onNightChanged(boolean night) {
+                if (viewPager == null) return;
+                if (night && viewPager.getCurrentItem() == PAGE_SYSTEM) viewPager.setCurrentItem(PAGE_CLOCK, true);
+                schedulePageChange();
+            }
             @Override
             public void onOpenAppDrawer() {
                 // 平滑滑动至应用列表 (Page 0)
@@ -173,6 +234,7 @@ public class LauncherActivity extends AppCompatActivity {
             @Override
             public void onPageSelected(int position) {
                 applySystemUiForPage(position);
+                syncPages();
             }
 
             @Override
@@ -203,6 +265,7 @@ public class LauncherActivity extends AppCompatActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (viewPager != null) schedulePageChange();
         if (hasFocus && viewPager != null) {
             applySystemUiForPage(viewPager.getCurrentItem());
         }
@@ -212,9 +275,12 @@ public class LauncherActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         applyScreenOrientation();
-        if (standbyClockView != null) {
-            standbyClockView.onResume();
-        }
+        IntentFilter display = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        display.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(screenReceiver, display);
+        foreground = true;
+        screenOn = getSystemService(android.os.PowerManager.class).isInteractive();
+        syncPages();
 
         try {
             IntentFilter filter = new IntentFilter();
@@ -229,9 +295,9 @@ public class LauncherActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
-        if (standbyClockView != null) {
-            standbyClockView.onPause();
-        }
+        unregisterReceiver(screenReceiver);
+        foreground = touching = false;
+        syncPages();
         try {
             unregisterReceiver(packageReceiver);
         } catch (Exception ignored) { }
@@ -259,7 +325,7 @@ public class LauncherActivity extends AppCompatActivity {
      */
     @Override
     public void onBackPressed() {
-        if (viewPager != null && viewPager.getCurrentItem() == 0) {
+        if (viewPager != null && viewPager.getCurrentItem() != PAGE_CLOCK) {
             viewPager.setCurrentItem(1, true);
         }
         // 已经在时钟主界面，不作任何退出操作，维持桌面常驻
@@ -395,7 +461,7 @@ public class LauncherActivity extends AppCompatActivity {
             FrameLayout container = new FrameLayout(parent.getContext());
             container.setLayoutParams(new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            View content = (viewType == 0) ? appDrawerView : standbyClockView;
+            View content = viewType == PAGE_DRAWER ? appDrawerView : viewType == PAGE_SYSTEM ? dashboard : standbyClockView;
             if (content.getParent() != null) {
                 ((ViewGroup) content.getParent()).removeView(content);
             }
@@ -409,7 +475,7 @@ public class LauncherActivity extends AppCompatActivity {
 
         @Override
         public int getItemCount() {
-            return 2;
+            return 3;
         }
 
         @Override

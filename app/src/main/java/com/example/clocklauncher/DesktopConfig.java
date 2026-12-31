@@ -86,6 +86,11 @@ public final class DesktopConfig {
     public static final int DEFAULT_NIGHT_EXTRA_DIM_DEPTH = 50;
     public static final float DEFAULT_NORMAL_BRIGHTNESS = 0.7f;
 
+    public static final String KEY_HIDE_CONTROLS = "desktop_hide_controls";
+    public static final String KEY_CYCLE = "desktop_page_cycle";
+    public static final String KEY_RETURN = "desktop_auto_return";
+    public static final String KEY_OLED = "desktop_oled";
+    public static final String KEY_NIGHT_SIMPLE = "desktop_night_simple";
     public static final String COMPONENT_CLOCK = "clock";
     public static final String COMPONENT_DATE = "date";
     public static final String COMPONENT_BATTERY = "battery";
@@ -94,6 +99,7 @@ public final class DesktopConfig {
     public static final String COMPONENT_WEATHER = "weather";
 
     private static final String[] SNAPSHOT_KEYS = new String[]{
+            KEY_HIDE_CONTROLS, KEY_CYCLE, KEY_RETURN, KEY_OLED, KEY_NIGHT_SIMPLE,
             ClockPrefs.KEY_DESKTOP_TEXT_COLOR, ClockPrefs.KEY_DESKTOP_SHADOW_COLOR,
             ClockPrefs.KEY_DESKTOP_TEXT_SIZE, ClockPrefs.KEY_DESKTOP_FORMAT, ClockPrefs.KEY_DESKTOP_BOLD,
             KEY_SHOW_DATE, ClockPrefs.KEY_DESKTOP_SHOW_BATTERY, ClockPrefs.KEY_DESKTOP_SHOW_NETWORK,
@@ -118,18 +124,23 @@ public final class DesktopConfig {
     public static void ensureDefaults(SharedPreferences prefs) {
         SharedPreferences.Editor e = prefs.edit();
         boolean changed = false;
+        changed |= putBooleanIfMissing(prefs, e, KEY_HIDE_CONTROLS, true);
+        changed |= putBooleanIfMissing(prefs, e, KEY_CYCLE, false);
+        changed |= putBooleanIfMissing(prefs, e, KEY_RETURN, false);
+        changed |= putBooleanIfMissing(prefs, e, KEY_OLED, false);
+        changed |= putBooleanIfMissing(prefs, e, KEY_NIGHT_SIMPLE, false);
         changed |= putBooleanIfMissing(prefs, e, KEY_SHOW_DATE, true);
         changed |= putStringIfMissing(prefs, e, KEY_DATE_COLOR, "#D2FFFFFF");
-        changed |= putIntIfMissing(prefs, e, KEY_DATE_SIZE, 22);
-        changed |= putBooleanIfMissing(prefs, e, KEY_DATE_BOLD, true);
+        changed |= putIntIfMissing(prefs, e, KEY_DATE_SIZE, 17);
+        changed |= putBooleanIfMissing(prefs, e, KEY_DATE_BOLD, false);
         changed |= putStringIfMissing(prefs, e, KEY_BATTERY_COLOR, "#B9FFFFFF");
-        changed |= putIntIfMissing(prefs, e, KEY_BATTERY_SIZE, 18);
-        changed |= putBooleanIfMissing(prefs, e, KEY_BATTERY_BOLD, true);
+        changed |= putIntIfMissing(prefs, e, KEY_BATTERY_SIZE, 15);
+        changed |= putBooleanIfMissing(prefs, e, KEY_BATTERY_BOLD, false);
         changed |= putStringIfMissing(prefs, e, KEY_NETWORK_COLOR, "#B9FFFFFF");
-        changed |= putIntIfMissing(prefs, e, KEY_NETWORK_SIZE, 16);
-        changed |= putBooleanIfMissing(prefs, e, KEY_NETWORK_BOLD, true);
-        changed |= putIntIfMissing(prefs, e, KEY_CPU_WIDTH, 140);
-        changed |= putIntIfMissing(prefs, e, KEY_CPU_HEIGHT, 220);
+        changed |= putIntIfMissing(prefs, e, KEY_NETWORK_SIZE, 13);
+        changed |= putBooleanIfMissing(prefs, e, KEY_NETWORK_BOLD, false);
+        changed |= putIntIfMissing(prefs, e, KEY_CPU_WIDTH, 300);
+        changed |= putIntIfMissing(prefs, e, KEY_CPU_HEIGHT, 180);
         changed |= putIntIfMissing(prefs, e, KEY_CPU_ALPHA, 100);
         changed |= putBooleanIfMissing(prefs, e, KEY_SHOW_WEATHER, true);
         changed |= putStringIfMissing(prefs, e, KEY_WEATHER_CITY, "北京");
@@ -138,7 +149,7 @@ public final class DesktopConfig {
         changed |= putIntIfMissing(prefs, e, KEY_WEATHER_MODE, 0);
         changed |= putStringIfMissing(prefs, e, KEY_WEATHER_COLOR, "#D2FFFFFF");
         changed |= putIntIfMissing(prefs, e, KEY_WEATHER_SIZE, 16);
-        changed |= putBooleanIfMissing(prefs, e, KEY_WEATHER_BOLD, true);
+        changed |= putBooleanIfMissing(prefs, e, KEY_WEATHER_BOLD, false);
         changed |= putIntIfMissing(prefs, e, KEY_WEATHER_WIDTH, 300);
         changed |= putIntIfMissing(prefs, e, KEY_WEATHER_HEIGHT, 96);
         changed |= putIntIfMissing(prefs, e, KEY_WEATHER_ALPHA, 100);
@@ -250,18 +261,19 @@ public final class DesktopConfig {
     public static void applySnapshot(SharedPreferences prefs, JSONObject data) throws JSONException {
         SharedPreferences.Editor e = prefs.edit();
         for (String key : SNAPSHOT_KEYS) {
-            if (!data.has(key)) continue;
+            if (!data.has(key)) {
+                if (key.startsWith(KEY_POS_PREFIX)) e.remove(key);
+                continue;
+            }
             Object value = data.get(key);
-            if (value instanceof Boolean) e.putBoolean(key, (Boolean) value);
+            if (value instanceof Number && (key.startsWith(KEY_POS_PREFIX)
+                    || key.equals(KEY_WEATHER_LAT) || key.equals(KEY_WEATHER_LON))) {
+                e.putFloat(key, ((Number) value).floatValue());
+            } else if (value instanceof Boolean) e.putBoolean(key, (Boolean) value);
             else if (value instanceof Integer) e.putInt(key, (Integer) value);
             else if (value instanceof Long) e.putLong(key, (Long) value);
-            else if (value instanceof Double) {
-                if (key.startsWith(KEY_POS_PREFIX) || key.equals(KEY_WEATHER_LAT) || key.equals(KEY_WEATHER_LON)) {
-                    e.putFloat(key, ((Double) value).floatValue());
-                } else {
-                    e.putInt(key, ((Double) value).intValue());
-                }
-            } else e.putString(key, String.valueOf(value));
+            else if (value instanceof Double) e.putInt(key, ((Double) value).intValue());
+            else e.putString(key, String.valueOf(value));
         }
         e.commit();
         ensureDefaults(prefs);
@@ -284,7 +296,9 @@ public final class DesktopConfig {
         JSONObject item = new JSONObject().put("name", name).put("data", snapshot(prefs));
         int existing = findPreset(array, name);
         if (existing >= 0) array.put(existing, item); else array.put(item);
-        prefs.edit().putString(KEY_PRESETS, array.toString()).commit();
+        if (!prefs.edit().putString(KEY_PRESETS, array.toString()).commit()) {
+            throw new JSONException("预设保存失败");
+        }
     }
 
     public static void applyPreset(SharedPreferences prefs, int index) throws JSONException {

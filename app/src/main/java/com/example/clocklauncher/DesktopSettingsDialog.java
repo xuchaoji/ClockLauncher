@@ -5,19 +5,20 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
-import android.content.Intent;
+import android.content.res.ColorStateList;
+import com.example.clocklauncher.DrawerUi.Icon;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
+
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
-import android.widget.CheckBox;
+import android.widget.Switch;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -32,20 +33,7 @@ import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
-/**
- * 待机桌面「个性化设置中心」。
- *
- * 设计原则：分类归口，拒绝平铺。
- * 主界面只展示 7 个分类入口卡片，每个入口再进入独立的功能面板：
- *
- *   1. ⏰ 时钟样式       — 文字颜色 / 阴影颜色 / 字号 / 粗体 / 时间格式
- *   2. 📊 状态组件       — 日期 / 电量 / 网速 的开关、颜色、字号、粗体
- *   3. 💻 CPU 监控面板   — 开关、面板宽高、背景透明度
- *   4. 🌤️ 天气组件       — 城市绑定、数据刷新、卡片模式、文字与卡片外观
- *   5. 🌙 夜间模式       — 手动/定时、时段、最低亮度、极暗遮罩深度
- *   6. 🎛️ 排版与预设     — 可视化拖拽排版、恢复默认、预设保存/应用/导入导出
- *   7. ⭐ 默认桌面       — 系统默认桌面状态检测与一键设置
- */
+/** 待机桌面设置。 */
 public final class DesktopSettingsDialog {
 
     /** 设置中心与宿主 Activity 的交互回调。 */
@@ -79,13 +67,12 @@ public final class DesktopSettingsDialog {
     }
 
     // ===== 配色 =====
-    private static final int COLOR_DIALOG_BG = 0xFF11151E;
-    private static final int COLOR_CARD_BG = 0xFF1A2130;
-    private static final int COLOR_CARD_STROKE = 0x33FFFFFF;
-    private static final int COLOR_ACCENT = 0xFF64B5F6;
-    private static final int COLOR_TEXT = 0xFFF2F5FA;
-    private static final int COLOR_TEXT_DIM = 0xB3C2CCDE;
-    private static final int COLOR_GOOD = 0xFF70D8A5;
+    private static final int COLOR_DIALOG_BG = DrawerUi.BG;
+    private static final int COLOR_CARD_BG = DrawerUi.PANEL;
+    private static final int COLOR_CARD_STROKE = 0x18FFFFFF;
+    private static final int COLOR_ACCENT = DrawerUi.MINT;
+    private static final int COLOR_TEXT = DrawerUi.TEXT;
+    private static final int COLOR_TEXT_DIM = DrawerUi.DIM;
     private static final int COLOR_WARN = 0xFFFFC857;
 
     // ===== 时间格式预设 =====
@@ -119,73 +106,30 @@ public final class DesktopSettingsDialog {
     private void showCategoryMenu() {
         LinearLayout column = column();
 
-        column.addView(titleView("⏰ 待机桌面设置"));
-        column.addView(tipView("按功能归类，点进对应分类再进行细调。所有修改即时生效。"));
-        column.addView(space(6));
-
-        boolean isDefault = host.isDefaultLauncher();
-        TextView defaultBadge = statusView(isDefault
-                ? "✅ 已是系统默认桌面"
-                : "⚠️ 尚未设为系统默认桌面 · 点此设置");
-        defaultBadge.setTextColor(isDefault ? COLOR_GOOD : COLOR_WARN);
-        defaultBadge.setOnClickListener(v -> host.requestSetDefaultLauncher());
-        column.addView(defaultBadge);
-
-        column.addView(space(8));
-
-        addEntry(column, "⏰", "时钟样式与时间格式",
-                ClockPrefs.getDesktopFormat(prefs) + " · " + ClockPrefs.getDesktopTextSize(prefs) + "sp"
-                        + (ClockPrefs.isDesktopBold(prefs) ? " · 粗体" : ""),
-                this::showClockStyleDialog);
-
-        addEntry(column, "📊", "状态组件（日期 / 电量 / 网速）",
-                summarizeStates(
-                        stateLabel("日期", prefs.getBoolean(DesktopConfig.KEY_SHOW_DATE, true)),
-                        stateLabel("电量", ClockPrefs.showDesktopBattery(prefs)),
-                        stateLabel("网速", ClockPrefs.showDesktopNetwork(prefs))),
-                this::showStatusComponentsDialog);
-
-        addEntry(column, "💻", "CPU 性能监控面板",
-                stateLabel("面板", ClockPrefs.showDesktopCpu(prefs))
-                        + " · " + prefs.getInt(DesktopConfig.KEY_CPU_WIDTH, 140)
-                        + "×" + prefs.getInt(DesktopConfig.KEY_CPU_HEIGHT, 220)
-                        + "dp · 透明度 " + prefs.getInt(DesktopConfig.KEY_CPU_ALPHA, 100) + "%",
-                this::showCpuDialog);
-
-        addEntry(column, "🌤️", "天气组件与城市",
-                stateLabel("天气", prefs.getBoolean(DesktopConfig.KEY_SHOW_WEATHER, true))
-                        + " · " + prefs.getString(DesktopConfig.KEY_WEATHER_CITY, "北京")
-                        + " · " + weatherModeLabel(prefs.getInt(DesktopConfig.KEY_WEATHER_MODE, 0)),
-                this::showWeatherDialog);
-
-        addEntry(column, "🌙", "夜间模式与护眼",
-                nightModeSummary(),
-                this::showNightModeDialog);
-
-        addEntry(column, "🖐️", "手势与屏幕亮度",
-                "亮度 " + host.getBrightnessPercent() + "% · 左侧上下滑动调亮度",
-                this::showGestureDialog);
-
-        addEntry(column, "🔄", "屏幕方向与旋转",
-                DesktopConfig.getOrientationLabel(DesktopConfig.getScreenOrientation(prefs))
-                        + (DesktopConfig.isShowRotateButton(prefs) ? " · 桌面快捷按钮显示" : " · 桌面快捷按钮隐藏"),
-                this::showOrientationDialog);
-
-        addEntry(column, "🎛️", "排版布局与预设",
-                DesktopConfig.hasPosition(prefs, DesktopConfig.COMPONENT_CLOCK)
-                        ? "已启用自定义排版 · 预设 " + DesktopConfig.presetNames(prefs).size() + " 个"
-                        : "系统自适应排版 · 预设 " + DesktopConfig.presetNames(prefs).size() + " 个",
-                this::showLayoutDialog);
-
-        addEntry(column, "⭐", "默认桌面与系统",
-                host.isDefaultLauncher() ? "本应用已是系统主屏幕" : "点击将本应用设为系统主屏幕",
+        column.addView(titleView("桌面设置"));
+        column.addView(sectionView("外观与组件"));
+        addEntry(column, Icon.STATUS, "待机与分页", "左滑查看仪表盘", this::showStandbyOptions);
+        addEntry(column, Icon.LAYOUT, "薄荷夜色", "推荐风格", this::confirmMintStyle);
+        addEntry(column, Icon.CLOCK, "时钟样式", ClockPrefs.getDesktopFormat(prefs) + " · "
+                + ClockPrefs.getDesktopTextSize(prefs) + " sp", this::showClockStyleDialog);
+        addEntry(column, Icon.STATUS, "状态组件", "日期、电量、网速", this::showStatusComponentsDialog);
+        addEntry(column, Icon.CPU, "CPU 与内存", ClockPrefs.showDesktopCpu(prefs)
+                ? prefs.getInt(DesktopConfig.KEY_CPU_WIDTH, 300) + " × "
+                + prefs.getInt(DesktopConfig.KEY_CPU_HEIGHT, 180) + " dp" : "已关闭", this::showCpuDialog);
+        addEntry(column, Icon.CLOUD, "天气", prefs.getBoolean(DesktopConfig.KEY_SHOW_WEATHER, true)
+                ? prefs.getString(DesktopConfig.KEY_WEATHER_CITY, "北京") + " · "
+                + weatherModeLabel(prefs.getInt(DesktopConfig.KEY_WEATHER_MODE, 0)) : "已关闭", this::showWeatherDialog);
+        addEntry(column, Icon.LAYOUT, "布局与预设", DesktopConfig.hasPosition(prefs, DesktopConfig.COMPONENT_CLOCK)
+                ? "自定义" : "自适应", this::showLayoutDialog);
+        column.addView(sectionView("显示与系统"));
+        addEntry(column, Icon.NIGHT, "夜间模式", nightModeSummary(), this::showNightModeDialog);
+        addEntry(column, Icon.SUN, "手势与亮度", host.getBrightnessPercent() + "%", this::showGestureDialog);
+        addEntry(column, Icon.ROTATE, "屏幕方向", DesktopConfig.getOrientationLabel(
+                DesktopConfig.getScreenOrientation(prefs)), this::showOrientationDialog);
+        addEntry(column, Icon.HOME, "默认桌面", host.isDefaultLauncher() ? "已设置" : "未设置",
                 host::requestSetDefaultLauncher);
-
-        column.addView(space(10));
-
-        LinearLayout actions = row();
-        actions.addView(button("恢复全部默认设置", false, v -> confirmRestoreDefaults()));
-        column.addView(actions);
+        column.addView(space(8));
+        column.addView(button("恢复默认设置", false, v -> confirmRestoreDefaults()));
 
         showDarkDialog("待机桌面设置", column, null, null);
     }
@@ -195,7 +139,7 @@ public final class DesktopSettingsDialog {
     // ==================================================================
     private void showClockStyleDialog() {
         LinearLayout column = column();
-        column.addView(titleView("⏰ 时钟样式与时间格式"));
+        column.addView(titleView("时钟样式"));
 
         column.addView(sectionView("文字颜色与阴影"));
         column.addView(colorRow(
@@ -217,14 +161,12 @@ public final class DesktopSettingsDialog {
                     prefs.edit().putInt(ClockPrefs.KEY_DESKTOP_TEXT_SIZE, value).apply();
                     refresh();
                 }));
-        column.addView(checkRow("时钟粗体显示", ClockPrefs.isDesktopBold(prefs), checked -> {
+        column.addView(checkRow("粗体", ClockPrefs.isDesktopBold(prefs), checked -> {
             prefs.edit().putBoolean(ClockPrefs.KEY_DESKTOP_BOLD, checked).apply();
             refresh();
         }));
 
         column.addView(sectionView("时间格式"));
-        column.addView(tipView("预设下拉框与下方输入框是同一个设置，两边会互相同步："
-                + "选预设会自动回填输入框，改完输入框点「应用」也会同步预设的选中项。"));
 
         // 当前生效格式（毫秒已被剔除，保证和实际值一致）
         final String initialFormat = ClockPrefs.getDesktopFormat(prefs);
@@ -235,9 +177,9 @@ public final class DesktopSettingsDialog {
 
         final String[] formatLabels = new String[TIME_FORMAT_LABELS.length + 1];
         System.arraycopy(TIME_FORMAT_LABELS, 0, formatLabels, 0, TIME_FORMAT_LABELS.length);
-        formatLabels[customIndex] = "✏️ 自定义（用下方输入框）";
+        formatLabels[customIndex] = "自定义";
 
-        final Spinner spinner = new Spinner(context);
+        final Spinner spinner = spinnerView();
         spinner.setAdapter(new ArrayAdapter<>(context,
                 android.R.layout.simple_spinner_dropdown_item, formatLabels));
 
@@ -255,7 +197,6 @@ public final class DesktopSettingsDialog {
                 if (syncing[0]) return;
                 if (position < 0 || position >= TIME_FORMAT_PRESETS.length) {
                     // 选中"自定义"：不改设置，提示用户去下面填写
-                    toast("请在下方输入框填写格式，再点「应用输入框格式」");
                     return;
                 }
                 String pattern = TIME_FORMAT_PRESETS[position];
@@ -275,7 +216,7 @@ public final class DesktopSettingsDialog {
         column.addView(formatEdit);
 
         LinearLayout formatActions = row();
-        formatActions.addView(button("应用输入框格式", true, v -> {
+        addWeighted(formatActions, button("应用格式", true, v -> {
             String pattern = formatEdit.getText().toString().trim();
             if (pattern.isEmpty()) {
                 toast("请先输入时间格式，例如 HH:mm:ss");
@@ -299,7 +240,7 @@ public final class DesktopSettingsDialog {
             }
         }));
         column.addView(formatActions);
-        column.addView(tipView("说明：格式里若含 S（毫秒）会被自动剔除 —— 桌面摆钟不需要毫秒。"));
+        column.addView(tipView("格式中的毫秒（S）会自动移除。"));
 
         showDarkDialog("时钟样式", column, null, null);
     }
@@ -309,11 +250,10 @@ public final class DesktopSettingsDialog {
     // ==================================================================
     private void showStatusComponentsDialog() {
         LinearLayout column = column();
-        column.addView(titleView("📊 状态组件样式"));
-        column.addView(tipView("日期、电量与网速可分别开关并单独调色、调字号。"));
+        column.addView(titleView("状态组件"));
 
         // ---- 日期 ----
-        column.addView(sectionView("📅 日期与星期"));
+        column.addView(sectionView("日期与星期"));
         column.addView(checkRow("显示日期组件", prefs.getBoolean(DesktopConfig.KEY_SHOW_DATE, true), checked -> {
             prefs.edit().putBoolean(DesktopConfig.KEY_SHOW_DATE, checked).apply();
             refresh();
@@ -323,18 +263,18 @@ public final class DesktopSettingsDialog {
                     prefs.edit().putString(DesktopConfig.KEY_DATE_COLOR, hex).apply();
                     refresh();
                 }));
-        column.addView(seekRow("日期字号", 12, 48, prefs.getInt(DesktopConfig.KEY_DATE_SIZE, 22), "sp",
+        column.addView(seekRow("日期字号", 12, 48, prefs.getInt(DesktopConfig.KEY_DATE_SIZE, 17), "sp",
                 value -> {
                     prefs.edit().putInt(DesktopConfig.KEY_DATE_SIZE, value).apply();
                     refresh();
                 }));
-        column.addView(checkRow("日期粗体", prefs.getBoolean(DesktopConfig.KEY_DATE_BOLD, true), checked -> {
+        column.addView(checkRow("日期粗体", prefs.getBoolean(DesktopConfig.KEY_DATE_BOLD, false), checked -> {
             prefs.edit().putBoolean(DesktopConfig.KEY_DATE_BOLD, checked).apply();
             refresh();
         }));
 
         // ---- 电量 ----
-        column.addView(sectionView("🔋 电池电量"));
+        column.addView(sectionView("电池电量"));
         column.addView(checkRow("显示电量组件", ClockPrefs.showDesktopBattery(prefs), checked -> {
             prefs.edit().putBoolean(ClockPrefs.KEY_DESKTOP_SHOW_BATTERY, checked).apply();
             refresh();
@@ -344,18 +284,18 @@ public final class DesktopSettingsDialog {
                     prefs.edit().putString(DesktopConfig.KEY_BATTERY_COLOR, hex).apply();
                     refresh();
                 }));
-        column.addView(seekRow("电量字号", 12, 48, prefs.getInt(DesktopConfig.KEY_BATTERY_SIZE, 18), "sp",
+        column.addView(seekRow("电量字号", 12, 48, prefs.getInt(DesktopConfig.KEY_BATTERY_SIZE, 15), "sp",
                 value -> {
                     prefs.edit().putInt(DesktopConfig.KEY_BATTERY_SIZE, value).apply();
                     refresh();
                 }));
-        column.addView(checkRow("电量粗体", prefs.getBoolean(DesktopConfig.KEY_BATTERY_BOLD, true), checked -> {
+        column.addView(checkRow("电量粗体", prefs.getBoolean(DesktopConfig.KEY_BATTERY_BOLD, false), checked -> {
             prefs.edit().putBoolean(DesktopConfig.KEY_BATTERY_BOLD, checked).apply();
             refresh();
         }));
 
         // ---- 网速 ----
-        column.addView(sectionView("📶 实时上下行网速"));
+        column.addView(sectionView("实时上下行网速"));
         column.addView(checkRow("显示网速组件", ClockPrefs.showDesktopNetwork(prefs), checked -> {
             prefs.edit().putBoolean(ClockPrefs.KEY_DESKTOP_SHOW_NETWORK, checked).apply();
             refresh();
@@ -365,18 +305,18 @@ public final class DesktopSettingsDialog {
                     prefs.edit().putString(DesktopConfig.KEY_NETWORK_COLOR, hex).apply();
                     refresh();
                 }));
-        column.addView(seekRow("网速字号", 10, 40, prefs.getInt(DesktopConfig.KEY_NETWORK_SIZE, 16), "sp",
+        column.addView(seekRow("网速字号", 10, 40, prefs.getInt(DesktopConfig.KEY_NETWORK_SIZE, 13), "sp",
                 value -> {
                     prefs.edit().putInt(DesktopConfig.KEY_NETWORK_SIZE, value).apply();
                     refresh();
                 }));
-        column.addView(checkRow("网速粗体（等宽字体）", prefs.getBoolean(DesktopConfig.KEY_NETWORK_BOLD, true),
+        column.addView(checkRow("网速粗体（等宽字体）", prefs.getBoolean(DesktopConfig.KEY_NETWORK_BOLD, false),
                 checked -> {
                     prefs.edit().putBoolean(DesktopConfig.KEY_NETWORK_BOLD, checked).apply();
                     refresh();
                 }));
 
-        showDarkDialog("状态组件样式", column, null, null);
+        showDarkDialog("状态组件", column, null, null);
     }
 
     // ==================================================================
@@ -384,22 +324,20 @@ public final class DesktopSettingsDialog {
     // ==================================================================
     private void showCpuDialog() {
         LinearLayout column = column();
-        column.addView(titleView("💻 CPU 性能监控面板"));
-        column.addView(tipView("实时展示每核心频率（或占用率）曲线与 CPU 温度；"
-                + "部分 ROM 屏蔽 /proc/stat 时会自动切换为频率模式。"));
+        column.addView(titleView("CPU 与内存"));
 
-        column.addView(checkRow("显示 CPU 监控面板", ClockPrefs.showDesktopCpu(prefs), checked -> {
+        column.addView(checkRow("显示 CPU 与整机内存", ClockPrefs.showDesktopCpu(prefs), checked -> {
             prefs.edit().putBoolean(ClockPrefs.KEY_DESKTOP_SHOW_CPU, checked).apply();
             refresh();
         }));
 
         column.addView(sectionView("面板尺寸与外观"));
-        column.addView(seekRow("面板宽度", 100, 400, prefs.getInt(DesktopConfig.KEY_CPU_WIDTH, 140), "dp",
+        column.addView(seekRow("面板宽度", 100, 400, prefs.getInt(DesktopConfig.KEY_CPU_WIDTH, 300), "dp",
                 value -> {
                     prefs.edit().putInt(DesktopConfig.KEY_CPU_WIDTH, value).apply();
                     refresh();
                 }));
-        column.addView(seekRow("面板高度", 120, 460, prefs.getInt(DesktopConfig.KEY_CPU_HEIGHT, 220), "dp",
+        column.addView(seekRow("面板高度", 120, 460, prefs.getInt(DesktopConfig.KEY_CPU_HEIGHT, 180), "dp",
                 value -> {
                     prefs.edit().putInt(DesktopConfig.KEY_CPU_HEIGHT, value).apply();
                     refresh();
@@ -418,8 +356,8 @@ public final class DesktopSettingsDialog {
     // ==================================================================
     private void showWeatherDialog() {
         LinearLayout column = column();
-        column.addView(titleView("🌤️ 天气组件与城市"));
-        column.addView(tipView("数据来源 Open-Meteo，免密钥；20 分钟内自动走本地缓存。"));
+        column.addView(titleView("天气"));
+        column.addView(tipView("Open-Meteo · 缓存 20 分钟"));
 
         column.addView(checkRow("显示天气卡片", prefs.getBoolean(DesktopConfig.KEY_SHOW_WEATHER, true), checked -> {
             prefs.edit().putBoolean(DesktopConfig.KEY_SHOW_WEATHER, checked).apply();
@@ -427,18 +365,18 @@ public final class DesktopSettingsDialog {
         }));
 
         column.addView(sectionView("城市与数据"));
-        EditText cityEdit = editRow("城市名称（如 北京 / 上海 / 深圳）", InputType.TYPE_CLASS_TEXT,
+        EditText cityEdit = editRow("城市名称", InputType.TYPE_CLASS_TEXT,
                 prefs.getString(DesktopConfig.KEY_WEATHER_CITY, "北京"));
         column.addView(cityEdit);
 
         float lat = prefs.getFloat(DesktopConfig.KEY_WEATHER_LAT, 39.9042f);
         float lon = prefs.getFloat(DesktopConfig.KEY_WEATHER_LON, 116.4074f);
         TextView coordView = statusView(String.format(Locale.getDefault(),
-                "当前绑定坐标：%.4f, %.4f", lat, lon));
+                "坐标  %.4f, %.4f", lat, lon));
         column.addView(coordView);
 
         LinearLayout cityActions = row();
-        cityActions.addView(button("查询并绑定城市", true, v -> {
+        addWeighted(cityActions, button("绑定城市", true, v -> {
             String city = cityEdit.getText().toString().trim();
             if (city.isEmpty()) {
                 toast("请输入城市名称，例如：北京");
@@ -455,7 +393,7 @@ public final class DesktopSettingsDialog {
                             .apply();
                     cityEdit.setText(cityName);
                     coordView.setText(String.format(Locale.getDefault(),
-                            "当前绑定坐标：%.4f, %.4f", latitude, longitude));
+                            "坐标  %.4f, %.4f", latitude, longitude));
                     toast("已绑定 " + cityName);
                     refresh();
                     WeatherManager.fetchWeather(context, latitude, longitude, true,
@@ -471,7 +409,7 @@ public final class DesktopSettingsDialog {
                 }
             });
         }));
-        cityActions.addView(button("立即刷新缓存", false, v -> {
+        addWeighted(cityActions, button("刷新天气", false, v -> {
             float curLat = prefs.getFloat(DesktopConfig.KEY_WEATHER_LAT, 39.9042f);
             float curLon = prefs.getFloat(DesktopConfig.KEY_WEATHER_LON, 116.4074f);
             toast("正在获取最新天气...");
@@ -491,8 +429,8 @@ public final class DesktopSettingsDialog {
         column.addView(cityActions);
 
         column.addView(sectionView("默认卡片模式"));
-        Spinner modeSpinner = new Spinner(context);
-        String[] modes = new String[]{"📅 三日对比卡片（昨 / 今 / 明）", "⏱️ 逐小时走势卡片（前 / 现 / 未来）"};
+        Spinner modeSpinner = spinnerView();
+        String[] modes = new String[]{"三日对比", "逐小时"};
         modeSpinner.setAdapter(new ArrayAdapter<>(context,
                 android.R.layout.simple_spinner_dropdown_item, modes));
         modeSpinner.setSelection(Math.max(0, Math.min(1, prefs.getInt(DesktopConfig.KEY_WEATHER_MODE, 0))));
@@ -507,7 +445,7 @@ public final class DesktopSettingsDialog {
             public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
         column.addView(modeSpinner);
-        column.addView(tipView("提示：在桌面上轻触天气卡片可随时临时切换两种模式。"));
+        column.addView(tipView("轻点桌面天气卡片可临时切换。"));
 
         column.addView(sectionView("卡片外观"));
         column.addView(colorRow("卡片文字颜色", prefs.getString(DesktopConfig.KEY_WEATHER_COLOR, "#D2FFFFFF"), true,
@@ -515,7 +453,7 @@ public final class DesktopSettingsDialog {
                     prefs.edit().putString(DesktopConfig.KEY_WEATHER_COLOR, hex).apply();
                     refresh();
                 }));
-        column.addView(checkRow("卡片文字粗体", prefs.getBoolean(DesktopConfig.KEY_WEATHER_BOLD, true), checked -> {
+        column.addView(checkRow("卡片文字粗体", prefs.getBoolean(DesktopConfig.KEY_WEATHER_BOLD, false), checked -> {
             prefs.edit().putBoolean(DesktopConfig.KEY_WEATHER_BOLD, checked).apply();
             refresh();
         }));
@@ -544,33 +482,24 @@ public final class DesktopSettingsDialog {
     }
 
     // ==================================================================
-    //  5. 夜间模式与护眼
+    //  5. 夜间模式
     // ==================================================================
     private void showNightModeDialog() {
         LinearLayout column = column();
-        column.addView(titleView("🌙 夜间模式与护眼"));
-        column.addView(tipView("夜间模式会立即把屏幕亮度压到最低，并可叠加纯黑遮罩，适合床头摆钟。"));
+        column.addView(titleView("夜间模式"));
 
         boolean manual = prefs.getBoolean(DesktopConfig.KEY_NIGHT_MODE_MANUAL, false);
         boolean auto = prefs.getBoolean(DesktopConfig.KEY_NIGHT_MODE_AUTO, false);
-        boolean scheduledNow = DesktopConfig.isTimeInRange(
-                prefs.getString(DesktopConfig.KEY_NIGHT_MODE_START, DesktopConfig.DEFAULT_NIGHT_START),
-                prefs.getString(DesktopConfig.KEY_NIGHT_MODE_END, DesktopConfig.DEFAULT_NIGHT_END),
-                java.util.Calendar.getInstance());
-
-        TextView stateView = statusView("当前状态："
-                + (manual ? "手动开启中" : (auto ? (scheduledNow ? "定时时段内（已生效）" : "定时已开启（当前不在时段）") : "未开启")));
-        stateView.setTextColor((manual || (auto && scheduledNow)) ? COLOR_GOOD : COLOR_TEXT_DIM);
+        TextView stateView = statusView(nightModeSummary());
         column.addView(stateView);
-
-        column.addView(sectionView("开关"));
-        column.addView(checkRow("手动开启夜间模式", manual, checked -> {
+        column.addView(checkRow("手动开启", manual, checked -> {
             prefs.edit().putBoolean(DesktopConfig.KEY_NIGHT_MODE_MANUAL, checked).apply();
+            stateView.setText(nightModeSummary());
             refresh();
-            showNightModeDialog();
         }));
-        column.addView(checkRow("定时开启夜间模式", auto, checked -> {
+        column.addView(checkRow("定时开启", auto, checked -> {
             prefs.edit().putBoolean(DesktopConfig.KEY_NIGHT_MODE_AUTO, checked).apply();
+            stateView.setText(nightModeSummary());
             refresh();
         }));
 
@@ -582,8 +511,8 @@ public final class DesktopSettingsDialog {
         EditText endEdit = editRow("结束 HH:mm",
                 InputType.TYPE_CLASS_DATETIME | InputType.TYPE_TEXT_VARIATION_NORMAL,
                 prefs.getString(DesktopConfig.KEY_NIGHT_MODE_END, DesktopConfig.DEFAULT_NIGHT_END));
-        addWeighted(timeRow, startEdit, 1f);
-        addWeighted(timeRow, endEdit, 1f);
+        addWeighted(timeRow, startEdit);
+        addWeighted(timeRow, endEdit);
         column.addView(timeRow);
         column.addView(button("应用时段", true, v -> {
             String start = startEdit.getText().toString().trim();
@@ -597,6 +526,7 @@ public final class DesktopSettingsDialog {
                     .putString(DesktopConfig.KEY_NIGHT_MODE_END, end)
                     .apply();
             refresh();
+            stateView.setText(nightModeSummary());
             toast("夜间时段已更新为 " + start + " ~ " + end);
         }));
 
@@ -616,18 +546,41 @@ public final class DesktopSettingsDialog {
             prefs.edit().putInt(DesktopConfig.KEY_NIGHT_EXTRA_DIM_DEPTH, value).apply();
             refresh();
         }));
-        column.addView(tipView("快捷操作：在桌面空白处双击即可立即切换夜间模式。"));
+        column.addView(tipView("双击桌面空白处可切换夜间模式。"));
 
         showDarkDialog("夜间模式", column, null, null);
     }
 
     // ==================================================================
-    //  6. 手势与屏幕亮度
+    //  6. 手势与亮度
     // ==================================================================
+    private void showStandbyOptions() {
+        LinearLayout column = column();
+        column.addView(titleView("待机与分页"));
+        column.addView(tipView("左滑或轻点 CPU 面板查看系统仪表盘，右滑或上滑打开应用列表。"));
+        column.addView(sectionView("待机显示"));
+        standbySwitch(column, "静置 15 秒隐藏操作栏", DesktopConfig.KEY_HIDE_CONTROLS, true);
+        standbySwitch(column, "OLED 纯黑背景", DesktopConfig.KEY_OLED, false);
+        standbySwitch(column, "夜间仅显示时钟", DesktopConfig.KEY_NIGHT_SIMPLE, false);
+        column.addView(tipView("轻触空白处唤出操作栏。夜间双击空白处退出。"));
+        column.addView(sectionView("自动翻页"));
+        standbySwitch(column, "仪表盘静置 1 分钟返回时钟", DesktopConfig.KEY_RETURN, false);
+        standbySwitch(column, "每分钟轮播时钟和仪表盘", DesktopConfig.KEY_CYCLE, false);
+        column.addView(tipView("轮播优先于自动返回，夜间暂停。应用列表不参与轮播。"));
+        showDarkDialog("待机与分页", column, null, null);
+    }
+
+    private void standbySwitch(LinearLayout column, String label, String key, boolean fallback) {
+        column.addView(checkRow(label, prefs.getBoolean(key, fallback), enabled -> {
+            prefs.edit().putBoolean(key, enabled).apply();
+            refresh();
+        }));
+    }
+
     private void showGestureDialog() {
         LinearLayout column = column();
-        column.addView(titleView("🖐️ 手势与屏幕亮度"));
-        column.addView(tipView("亮度按窗口生效，只影响本桌面，不会改动系统全局亮度。"));
+        column.addView(titleView("手势与亮度"));
+        column.addView(tipView("仅调整桌面亮度，不影响系统设置。"));
 
         // ---------- 亮度模式 ----------
         column.addView(sectionView("亮度模式"));
@@ -635,11 +588,11 @@ public final class DesktopSettingsDialog {
         modeStatus.setTextColor(COLOR_ACCENT);
         column.addView(modeStatus);
 
-        Spinner modeSpinner = new Spinner(context);
+        Spinner modeSpinner = spinnerView();
         final String[] modeNames = new String[]{
-                "✋ 手动亮度（手势 / 滑块）",
-                "🔆 自动亮度（跟随环境光）",
-                "📱 跟随系统亮度"
+                "手动亮度（手势 / 滑块）",
+                "自动亮度（跟随环境光）",
+                "跟随系统亮度"
         };
         modeSpinner.setAdapter(new ArrayAdapter<>(context,
                 android.R.layout.simple_spinner_dropdown_item, modeNames));
@@ -658,10 +611,8 @@ public final class DesktopSettingsDialog {
             public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
         column.addView(modeSpinner);
-        column.addView(tipView("自动亮度按环境光对数映射到亮度，再做低通滤波避免闪烁；"
-                + "夜间模式期间自动亮度让位，退出后自动恢复。"));
         if (!host.hasLightSensor()) {
-            TextView noSensor = statusView("⚠️ 本机未检测到环境光传感器，自动亮度不可用，将保持手动亮度。");
+            TextView noSensor = statusView("未检测到环境光传感器，无法自动调节。");
             noSensor.setTextColor(COLOR_WARN);
             column.addView(noSensor);
         }
@@ -696,60 +647,27 @@ public final class DesktopSettingsDialog {
 
         // ---------- 手动亮度 ----------
         column.addView(sectionView("手动亮度"));
-        column.addView(tipView("在桌面左侧约 1/6 宽度的区域内上下滑动，即可快速无级调节；"
-                + "主动调节会自动切回手动模式。"));
-        final int[] brightnessHolder = new int[]{host.getBrightnessPercent()};
-        TextView valueView = statusView("当前亮度：" + brightnessHolder[0] + "%");
-        valueView.setTextColor(COLOR_ACCENT);
-        column.addView(valueView);
-
-        LinearLayout sliderBox = new LinearLayout(context);
-        sliderBox.setOrientation(LinearLayout.VERTICAL);
-        SeekBar seek = new SeekBar(context);
-        seek.setMax(99);
-        seek.setProgress(Math.max(0, Math.min(99, brightnessHolder[0] - 1)));
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (!fromUser) return;
-                int percent = progress + 1;
-                brightnessHolder[0] = percent;
-                valueView.setText("当前亮度：" + percent + "%");
-                host.setBrightnessPercent(percent);
-                host.refreshBrightnessStatus();
-                modeStatus.setText(host.getBrightnessStatusText());
-            }
-
-            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
-
-            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
-        });
-        sliderBox.addView(seek);
+        IntConsumer setManual = percent -> {
+            host.setBrightnessPercent(percent);
+            modeSpinner.setSelection(DesktopConfig.BRIGHTNESS_MODE_MANUAL);
+            host.refreshBrightnessStatus();
+            modeStatus.setText(host.getBrightnessStatusText());
+        };
+        LinearLayout sliderBox = seekRow("亮度", 1, 100, host.getBrightnessPercent(), "%", setManual);
         column.addView(sliderBox);
-
         LinearLayout quickRow = row();
-        quickRow.addView(button("🔆 100%", false, v -> {
-            host.setBrightnessPercent(100);
-            seek.setProgress(99);
-        }));
-        quickRow.addView(button("🔅 50%", false, v -> {
-            host.setBrightnessPercent(50);
-            seek.setProgress(49);
-        }));
-        quickRow.addView(button("🌙 10%", false, v -> {
-            host.setBrightnessPercent(10);
-            seek.setProgress(9);
-        }));
+        for (int percent : new int[]{10, 50, 100}) {
+            addWeighted(quickRow, button(percent + "%", false, v -> {
+                setManual.accept(percent);
+                ((SeekBar) sliderBox.getChildAt(1)).setProgress(percent - 1);
+            }));
+        }
         column.addView(quickRow);
 
-        column.addView(sectionView("桌面手势一览"));
-        column.addView(tipView("· 右滑 / 左滑 / 上滑：呼出应用列表"));
-        column.addView(tipView("· 左侧上下滑动：调节屏幕亮度（自动切回手动）"));
-        column.addView(tipView("· 双击桌面空白处：快速切换夜间模式"));
-        column.addView(tipView("· 长按桌面空白处：打开本设置中心"));
-        column.addView(tipView("· 轻触天气卡片：切换三日 / 逐小时视图"));
+        column.addView(sectionView("桌面手势"));
+        column.addView(tipView("左滑查看系统仪表盘，右滑或上滑打开应用列表。沿左侧上下滑调节亮度。\n双击空白处切换夜间模式，长按打开设置。\n轻点天气卡片切换视图。"));
 
-        AlertDialog dialog = showDarkDialog("手势与屏幕亮度", column, null, null);
+        AlertDialog dialog = showDarkDialog("手势与亮度", column, null, null);
         // 打开期间定时刷新环境光读数，方便边看边调
         if (dialog != null) {
             final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -767,12 +685,12 @@ public final class DesktopSettingsDialog {
     }
 
     // ==================================================================
-    //  6.5 屏幕方向与旋转
+    //  6.5 屏幕方向
     // ==================================================================
     private void showOrientationDialog() {
         LinearLayout column = column();
-        column.addView(titleView("🔄 屏幕方向与旋转"));
-        column.addView(tipView("本设置仅对待机桌面时钟生效，不会改动系统全局自动旋转设置，不影响其他应用。"));
+        column.addView(titleView("屏幕方向"));
+        column.addView(tipView("仅对桌面生效。"));
 
         column.addView(sectionView("屏幕方向锁定"));
         int currentOrient = DesktopConfig.getScreenOrientation(prefs);
@@ -780,14 +698,9 @@ public final class DesktopSettingsDialog {
         orientStatus.setTextColor(COLOR_ACCENT);
         column.addView(orientStatus);
 
-        Spinner orientSpinner = new Spinner(context);
+        Spinner orientSpinner = spinnerView();
         final String[] orientLabels = new String[]{
-                "📱 跟随系统（随系统自动旋转）",
-                "🔄 锁定横屏（标准横屏，充电口在右）",
-                "🔄 锁定反向横屏（倒置横屏，充电口在左）",
-                "🧭 传感器横屏（横放左右自适应，不转竖屏）",
-                "📱 锁定竖屏（固定竖直显示）",
-                "🌐 传感器全向自适应（四方向自由旋转）"
+                "跟随系统", "锁定横屏", "锁定反向横屏", "自动横屏", "锁定竖屏", "自动旋转（四向）"
         };
         final int[] orientValues = new int[]{
                 DesktopConfig.ORIENT_UNSPECIFIED,
@@ -826,43 +739,45 @@ public final class DesktopSettingsDialog {
 
         column.addView(space(10));
         column.addView(sectionView("桌面快捷旋转"));
-        column.addView(checkRow("在桌面显示旋转快捷按钮（🔄）", DesktopConfig.isShowRotateButton(prefs), checked -> {
+        column.addView(checkRow("显示旋转按钮", DesktopConfig.isShowRotateButton(prefs), checked -> {
             DesktopConfig.setShowRotateButton(prefs, checked);
             refresh();
         }));
-        column.addView(tipView("桌面直接点：在桌面右下方常驻「🔄」按钮，点击即可顺时针快速切换并固定屏幕方向；长按该按钮可一键重置为跟随系统。"));
+        column.addView(tipView("轻点旋转并锁定方向，长按恢复跟随系统。"));
 
-        showDarkDialog("屏幕方向与旋转", column, null, null);
+        showDarkDialog("屏幕方向", column, null, null);
     }
 
     // ==================================================================
-    //  7. 排版布局与预设
+    //  7. 布局与预设
     // ==================================================================
+    private AlertDialog layoutDialog;
+
     private void showLayoutDialog() {
+        if (layoutDialog != null) layoutDialog.dismiss();
         LinearLayout column = column();
-        column.addView(titleView("🎛️ 排版布局与预设"));
-        column.addView(tipView("默认为系统自适应排版；如需完全自由摆放，可进入可视化拖拽排版模式。"));
+        column.addView(titleView("布局与预设"));
 
         boolean custom = DesktopConfig.hasPosition(prefs, DesktopConfig.COMPONENT_CLOCK);
-        TextView stateView = statusView(custom ? "当前排版：自由拖拽（自定义坐标）" : "当前排版：系统自适应");
+        TextView stateView = statusView(custom ? "当前布局：自定义" : "当前布局：自适应");
         stateView.setTextColor(custom ? COLOR_ACCENT : COLOR_TEXT_DIM);
         column.addView(stateView);
 
-        column.addView(button("🖐️ 进入可视化拖拽排版", true, v -> {
+        column.addView(button("编辑布局", true, v -> {
             host.openLayoutEditor();
         }));
-        column.addView(button("🔄 恢复系统默认排版", false, v -> {
+        column.addView(button("恢复自适应布局", false, v -> {
             DesktopConfig.resetAllPositions(prefs);
             refresh();
+            stateView.setText("当前布局：自适应");
             toast("已恢复系统自适应排版");
         }));
-        column.addView(tipView("进入排版模式后，可直接拖动时钟、日期、电量、网速、天气、CPU 面板到任意位置，点击「完成保存」生效。"));
 
         column.addView(sectionView("配置预设"));
         List<String> names = DesktopConfig.presetNames(prefs);
         column.addView(statusView(names.isEmpty() ? "暂无已保存的预设" : "已保存：" + join(names)));
 
-        column.addView(button("💾 将当前样式保存为新预设", false, v ->
+        column.addView(button("保存为新预设", false, v ->
                 promptText("保存预设", "预设名称", "我的桌面样式", name -> {
                     try {
                         DesktopConfig.savePreset(prefs, name);
@@ -874,12 +789,12 @@ public final class DesktopSettingsDialog {
                 })));
 
         if (!names.isEmpty()) {
-            Spinner spinner = new Spinner(context);
+            Spinner spinner = spinnerView();
             spinner.setAdapter(new ArrayAdapter<>(context,
                     android.R.layout.simple_spinner_dropdown_item, names));
             column.addView(spinner);
 
-            column.addView(button("✨ 应用选中预设", true, v -> {
+            column.addView(button("应用选中预设", true, v -> {
                 int index = spinner.getSelectedItemPosition();
                 if (index < 0 || index >= names.size()) return;
                 try {
@@ -892,7 +807,7 @@ public final class DesktopSettingsDialog {
             }));
 
             LinearLayout presetActions = row();
-            presetActions.addView(button("重命名", false, v -> {
+            addWeighted(presetActions, button("重命名", false, v -> {
                 int index = spinner.getSelectedItemPosition();
                 if (index < 0 || index >= names.size()) return;
                 promptText("重命名预设", "新名称", names.get(index), newName -> {
@@ -905,10 +820,10 @@ public final class DesktopSettingsDialog {
                     }
                 });
             }));
-            presetActions.addView(button("删除", false, v -> {
+            addWeighted(presetActions, button("删除", false, v -> {
                 int index = spinner.getSelectedItemPosition();
                 if (index < 0 || index >= names.size()) return;
-                new AlertDialog.Builder(context)
+                DrawerUi.show(DrawerUi.dialog(context)
                         .setTitle("删除预设")
                         .setMessage("确定删除「" + names.get(index) + "」？")
                         .setPositiveButton("删除", (d, w) -> {
@@ -921,14 +836,14 @@ public final class DesktopSettingsDialog {
                             }
                         })
                         .setNegativeButton("取消", null)
-                        .show();
+                        .create(), COLOR_CARD_BG);
             }));
             column.addView(presetActions);
         }
 
         column.addView(sectionView("备份与迁移"));
         LinearLayout backupActions = row();
-        backupActions.addView(button("📋 导出配置 JSON", false, v -> {
+        addWeighted(backupActions, button("导出 JSON", false, v -> {
             try {
                 String json = DesktopConfig.exportAll(prefs);
                 copyToClipboard("桌面配置", json);
@@ -937,7 +852,7 @@ public final class DesktopSettingsDialog {
                 toast("导出失败：" + e.getMessage());
             }
         }));
-        backupActions.addView(button("📥 导入配置 JSON", false, v ->
+        addWeighted(backupActions, button("导入 JSON", false, v ->
                 promptText("导入配置", "粘贴配置 JSON", "", json -> {
                     if (json == null || json.trim().isEmpty()) {
                         toast("内容为空");
@@ -953,12 +868,20 @@ public final class DesktopSettingsDialog {
                 })));
         column.addView(backupActions);
 
-        showDarkDialog("排版布局与预设", column, null, null);
+        layoutDialog = showDarkDialog("布局与预设", column, null, null);
     }
 
     // ==================================================================
     //  通用 UI 构件
     // ==================================================================
+    private Spinner spinnerView() {
+        Spinner spinner = new Spinner(context, Spinner.MODE_DROPDOWN);
+        spinner.setMinimumHeight(dp(48));
+        spinner.setPopupBackgroundDrawable(DrawerUi.rounded(COLOR_CARD_BG, dp(12)));
+        spinner.setBackgroundTintList(ColorStateList.valueOf(COLOR_ACCENT));
+        return spinner;
+    }
+
     private LinearLayout column() {
         LinearLayout layout = new LinearLayout(context);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -974,7 +897,7 @@ public final class DesktopSettingsDialog {
         TextView tv = new TextView(context);
         tv.setText(text);
         tv.setTextColor(COLOR_TEXT);
-        tv.setTextSize(18);
+        tv.setTextSize(22);
         tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         tv.setPadding(0, 0, 0, dp(6));
         return tv;
@@ -986,7 +909,7 @@ public final class DesktopSettingsDialog {
         tv.setTextColor(COLOR_ACCENT);
         tv.setTextSize(14);
         tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        tv.setPadding(0, dp(16), 0, dp(6));
+        tv.setPadding(dp(2), dp(12), 0, dp(8));
         return tv;
     }
 
@@ -994,7 +917,7 @@ public final class DesktopSettingsDialog {
         TextView tv = new TextView(context);
         tv.setText(text);
         tv.setTextColor(COLOR_TEXT_DIM);
-        tv.setTextSize(12);
+        tv.setTextSize(13);
         tv.setLineSpacing(dp(2), 1f);
         return tv;
     }
@@ -1022,77 +945,51 @@ public final class DesktopSettingsDialog {
         return layout;
     }
 
-    private LinearLayout.LayoutParams wrap(float weight) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
-        lp.rightMargin = dp(4);
-        lp.leftMargin = dp(4);
-        return lp;
-    }
-
     /** 按权重把子视图横向排布到一行中，便于并排展示两个输入框。 */
-    private void addWeighted(LinearLayout parent, View child, float weight) {
+    private void addWeighted(LinearLayout parent, View child) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
-        lp.leftMargin = dp(4);
-        lp.rightMargin = dp(4);
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (parent.getChildCount() > 0) lp.leftMargin = dp(8);
         parent.addView(child, lp);
     }
 
     /** 分类入口卡片。 */
-    private void addEntry(LinearLayout parent, String icon, String title, String summary, Runnable onClick) {
+    private void addEntry(LinearLayout parent, Icon icon, String title, String summary, Runnable onClick) {
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(14), dp(12), dp(12), dp(12));
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(COLOR_CARD_BG);
-        bg.setCornerRadius(dp(14));
-        bg.setStroke(dp(1), COLOR_CARD_STROKE);
-        card.setBackground(bg);
-
-        TextView iconView = new TextView(context);
-        iconView.setText(icon);
-        iconView.setTextSize(22);
-        iconView.setGravity(Gravity.CENTER);
-        card.addView(iconView, new LinearLayout.LayoutParams(dp(38), ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout textCol = new LinearLayout(context);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-        textCol.setPadding(dp(6), 0, dp(6), 0);
-
-        TextView titleView = new TextView(context);
-        titleView.setText(title);
-        titleView.setTextColor(COLOR_TEXT);
-        titleView.setTextSize(15);
-        titleView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        textCol.addView(titleView);
-
-        TextView summaryView = new TextView(context);
-        summaryView.setText(summary);
-        summaryView.setTextColor(COLOR_TEXT_DIM);
-        summaryView.setTextSize(12);
-        summaryView.setPadding(0, dp(2), 0, 0);
-        textCol.addView(summaryView);
-
-        card.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView arrow = new TextView(context);
-        arrow.setText("›");
-        arrow.setTextColor(COLOR_TEXT_DIM);
-        arrow.setTextSize(20);
-        card.addView(arrow);
+        card.setPadding(dp(14), dp(8), dp(10), dp(8));
+        card.setMinimumHeight(dp(54));
+        card.setBackground(DrawerUi.feedback(COLOR_CARD_BG, dp(13)));
+        card.setFocusable(true);
+        card.addView(DrawerUi.icon(context, icon, COLOR_ACCENT, 21), new LinearLayout.LayoutParams(dp(24), dp(28)));
+        TextView label = new TextView(context);
+        label.setText(title);
+        label.setTextSize(15);
+        label.setTextColor(COLOR_TEXT);
+        label.setPadding(dp(12), 0, dp(6), 0);
+        card.addView(label);
+        TextView detail = statusView(summary);
+        detail.setGravity(Gravity.END);
+        detail.setSingleLine();
+        detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(detail, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        card.addView(DrawerUi.icon(context, Icon.NEXT, COLOR_TEXT_DIM, 16), new LinearLayout.LayoutParams(dp(22), dp(24)));
 
         card.setOnClickListener(v -> onClick.run());
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
+        lp.bottomMargin = dp(4);
         parent.addView(card, lp);
     }
 
-    private CheckBox checkRow(String text, boolean checked, Consumer<Boolean> onChange) {
-        CheckBox cb = new CheckBox(context);
+    private Switch checkRow(String text, boolean checked, Consumer<Boolean> onChange) {
+        Switch cb = new Switch(context);
+        cb.setMinimumHeight(dp(48));
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        cb.setThumbTintList(new ColorStateList(states, new int[]{COLOR_ACCENT, COLOR_TEXT_DIM}));
+        cb.setTrackTintList(new ColorStateList(states, new int[]{0x887BE1C3, 0xFF37414B}));
         cb.setText(text);
         cb.setTextColor(COLOR_TEXT);
         cb.setTextSize(14);
@@ -1103,7 +1000,7 @@ public final class DesktopSettingsDialog {
     }
 
     /** 带数值回显的滑动条。 */
-    private View seekRow(String label, int min, int max, int value, String unit, IntConsumer onChange) {
+    private LinearLayout seekRow(String label, int min, int max, int value, String unit, IntConsumer onChange) {
         LinearLayout box = new LinearLayout(context);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(0, dp(6), 0, dp(2));
@@ -1116,6 +1013,9 @@ public final class DesktopSettingsDialog {
         box.addView(valueLabel);
 
         SeekBar seek = new SeekBar(context);
+        seek.setMinimumHeight(dp(44));
+        seek.setProgressTintList(ColorStateList.valueOf(COLOR_ACCENT));
+        seek.setThumbTintList(ColorStateList.valueOf(COLOR_ACCENT));
         seek.setMax(max - min);
         seek.setProgress(clamped - min);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -1140,12 +1040,13 @@ public final class DesktopSettingsDialog {
         edit.setText(value);
         edit.setInputType(inputType);
         edit.setTextColor(COLOR_TEXT);
-        edit.setHintTextColor(0x80C2CCDE);
+        edit.setHintTextColor(COLOR_TEXT_DIM);
+        edit.setMinimumHeight(dp(48));
         edit.setTextSize(14);
         edit.setSingleLine(true);
         edit.setPadding(dp(10), dp(10), dp(10), dp(10));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF1E2635);
+        bg.setColor(COLOR_CARD_BG);
         bg.setCornerRadius(dp(10));
         bg.setStroke(dp(1), COLOR_CARD_STROKE);
         edit.setBackground(bg);
@@ -1162,6 +1063,7 @@ public final class DesktopSettingsDialog {
         layout.setOrientation(LinearLayout.HORIZONTAL);
         layout.setGravity(Gravity.CENTER_VERTICAL);
         layout.setPadding(dp(12), dp(10), dp(12), dp(10));
+        layout.setMinimumHeight(dp(48));
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(COLOR_CARD_BG);
@@ -1170,7 +1072,7 @@ public final class DesktopSettingsDialog {
         layout.setBackground(bg);
 
         TextView nameView = new TextView(context);
-        nameView.setText("🎨 " + label);
+        nameView.setText(label);
         nameView.setTextColor(COLOR_TEXT);
         nameView.setTextSize(14);
         layout.addView(nameView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1225,18 +1127,9 @@ public final class DesktopSettingsDialog {
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(10), dp(11), dp(10), dp(11));
 
-        GradientDrawable bg = new GradientDrawable();
-        if (primary) {
-            bg.setColor(0x3364B5F6);
-            bg.setStroke(dp(1), 0x9964B5F6);
-            tv.setTextColor(0xFFBBDEFB);
-        } else {
-            bg.setColor(0x1FFFFFFF);
-            bg.setStroke(dp(1), COLOR_CARD_STROKE);
-            tv.setTextColor(COLOR_TEXT);
-        }
-        bg.setCornerRadius(dp(10));
-        tv.setBackground(bg);
+        tv.setMinHeight(dp(48));
+        tv.setBackground(DrawerUi.feedback(primary ? COLOR_ACCENT : COLOR_CARD_BG, dp(12)));
+        tv.setTextColor(primary ? COLOR_DIALOG_BG : COLOR_TEXT);
         tv.setOnClickListener(listener);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1260,41 +1153,15 @@ public final class DesktopSettingsDialog {
         scroll.addView(guard, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(context);
-        if (positiveText != null) {
-            builder.setPositiveButton(positiveText, positive);
-        }
-        builder.setNegativeButton("关闭", null);
-        builder.setView(scroll);
-        AlertDialog dialog = builder.create();
-
-        dialog.setOnShowListener(d -> {
-            guard.arm();
-            Window window = dialog.getWindow();
-            if (window == null) return;
-            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-            window.setLayout(
-                    Math.min(dp(520), (int) (context.getResources().getDisplayMetrics().widthPixels * 0.94f)),
-                    WindowManager.LayoutParams.WRAP_CONTENT);
-            if (Build.VERSION.SDK_INT >= 21) {
-                window.setStatusBarColor(Color.TRANSPARENT);
-            }
-            if (dialog.getButton(AlertDialog.BUTTON_NEGATIVE) != null) {
-                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(COLOR_ACCENT);
-            }
-            if (positiveText != null && dialog.getButton(AlertDialog.BUTTON_POSITIVE) != null) {
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(COLOR_ACCENT);
-            }
-        });
-
-        dialog.show();
+        AlertDialog.Builder builder = DrawerUi.dialog(context);
+        if (positiveText != null) builder.setPositiveButton(positiveText, positive);
+        builder.setNegativeButton(positiveText == null ? "关闭" : "取消", null);
+        AlertDialog dialog = builder.setView(scroll).create();
+        DrawerUi.show(dialog, COLOR_DIALOG_BG);
         guard.arm();
-        // show() 之后再设置一次，确保 window 已创建
         Window window = dialog.getWindow();
         if (window != null) {
-            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-            window.setLayout(
-                    Math.min(dp(520), (int) (context.getResources().getDisplayMetrics().widthPixels * 0.94f)),
+            window.setLayout(Math.min(dp(520), (int) (context.getResources().getDisplayMetrics().widthPixels * .94f)),
                     WindowManager.LayoutParams.WRAP_CONTENT);
         }
         return dialog;
@@ -1310,7 +1177,7 @@ public final class DesktopSettingsDialog {
     }
 
     private void confirmRestoreDefaults() {
-        new AlertDialog.Builder(context)
+        DrawerUi.show(DrawerUi.dialog(context)
                 .setTitle("恢复全部默认设置")
                 .setMessage("将重置时钟样式、组件开关、天气外观、夜间模式与自定义排版，此操作不可撤销。")
                 .setPositiveButton("恢复默认", (d, which) -> {
@@ -1319,11 +1186,33 @@ public final class DesktopSettingsDialog {
                     toast("已恢复全部默认设置");
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create(), COLOR_CARD_BG);
     }
 
-    private void resetAllToDefaults() {
-        SharedPreferences.Editor editor = prefs.edit();
+    private void confirmMintStyle() {
+        DrawerUi.show(DrawerUi.dialog(context)
+                .setTitle("应用薄荷夜色？")
+                .setMessage("当前外观会保存到「布局与预设」。保留城市、亮度、夜间模式和屏幕方向。")
+                .setPositiveButton("应用", (d, which) -> {
+                    String name = "切换前的桌面";
+                    java.util.List<String> names = DesktopConfig.presetNames(prefs);
+                    for (int i = 2; names.contains(name); i++) name = "切换前的桌面 " + i;
+                    try {
+                        DesktopConfig.savePreset(prefs, name);
+                    } catch (org.json.JSONException e) {
+                        toast("未能保存原预设，未切换风格");
+                        return;
+                    }
+                    SharedPreferences.Editor editor = prefs.edit();
+                    applyMintAppearance(editor);
+                    editor.apply();
+                    DesktopConfig.resetAllPositions(prefs);
+                    refresh();
+                    toast("已应用薄荷夜色");
+                }).setNegativeButton("取消", null).create(), COLOR_CARD_BG);
+    }
+
+    private void applyMintAppearance(SharedPreferences.Editor editor) {
         editor.putString(ClockPrefs.KEY_DESKTOP_TEXT_COLOR, ClockPrefs.DEFAULT_DESKTOP_TEXT_COLOR);
         editor.putString(ClockPrefs.KEY_DESKTOP_SHADOW_COLOR, ClockPrefs.DEFAULT_DESKTOP_SHADOW_COLOR);
         editor.putInt(ClockPrefs.KEY_DESKTOP_TEXT_SIZE, ClockPrefs.DEFAULT_DESKTOP_TEXT_SIZE);
@@ -1335,28 +1224,37 @@ public final class DesktopSettingsDialog {
 
         editor.putBoolean(DesktopConfig.KEY_SHOW_DATE, true);
         editor.putString(DesktopConfig.KEY_DATE_COLOR, "#D2FFFFFF");
-        editor.putInt(DesktopConfig.KEY_DATE_SIZE, 22);
-        editor.putBoolean(DesktopConfig.KEY_DATE_BOLD, true);
+        editor.putInt(DesktopConfig.KEY_DATE_SIZE, 17);
+        editor.putBoolean(DesktopConfig.KEY_DATE_BOLD, false);
         editor.putString(DesktopConfig.KEY_BATTERY_COLOR, "#B9FFFFFF");
-        editor.putInt(DesktopConfig.KEY_BATTERY_SIZE, 18);
-        editor.putBoolean(DesktopConfig.KEY_BATTERY_BOLD, true);
+        editor.putInt(DesktopConfig.KEY_BATTERY_SIZE, 15);
+        editor.putBoolean(DesktopConfig.KEY_BATTERY_BOLD, false);
         editor.putString(DesktopConfig.KEY_NETWORK_COLOR, "#B9FFFFFF");
-        editor.putInt(DesktopConfig.KEY_NETWORK_SIZE, 16);
-        editor.putBoolean(DesktopConfig.KEY_NETWORK_BOLD, true);
+        editor.putInt(DesktopConfig.KEY_NETWORK_SIZE, 13);
+        editor.putBoolean(DesktopConfig.KEY_NETWORK_BOLD, false);
 
-        editor.putInt(DesktopConfig.KEY_CPU_WIDTH, 140);
-        editor.putInt(DesktopConfig.KEY_CPU_HEIGHT, 220);
+        editor.putInt(DesktopConfig.KEY_CPU_WIDTH, 300);
+        editor.putInt(DesktopConfig.KEY_CPU_HEIGHT, 180);
         editor.putInt(DesktopConfig.KEY_CPU_ALPHA, 100);
 
         editor.putBoolean(DesktopConfig.KEY_SHOW_WEATHER, true);
         editor.putString(DesktopConfig.KEY_WEATHER_COLOR, "#D2FFFFFF");
-        editor.putBoolean(DesktopConfig.KEY_WEATHER_BOLD, true);
+        editor.putBoolean(DesktopConfig.KEY_WEATHER_BOLD, false);
         editor.putInt(DesktopConfig.KEY_WEATHER_WIDTH, 300);
         editor.putInt(DesktopConfig.KEY_WEATHER_HEIGHT, 96);
         editor.putInt(DesktopConfig.KEY_WEATHER_ALPHA, 100);
         editor.putInt(DesktopConfig.KEY_WEATHER_TEXT_SCALE, 100);
         editor.putInt(DesktopConfig.KEY_WEATHER_MODE, 0);
+    }
 
+    private void resetAllToDefaults() {
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putBoolean(DesktopConfig.KEY_HIDE_CONTROLS, true);
+        editor.putBoolean(DesktopConfig.KEY_CYCLE, false);
+        editor.putBoolean(DesktopConfig.KEY_RETURN, false);
+        editor.putBoolean(DesktopConfig.KEY_OLED, false);
+        editor.putBoolean(DesktopConfig.KEY_NIGHT_SIMPLE, false);
+        applyMintAppearance(editor);
         editor.putBoolean(DesktopConfig.KEY_NIGHT_MODE_MANUAL, false);
         editor.putBoolean(DesktopConfig.KEY_NIGHT_MODE_AUTO, false);
         editor.putString(DesktopConfig.KEY_NIGHT_MODE_START, DesktopConfig.DEFAULT_NIGHT_START);
@@ -1413,32 +1311,19 @@ public final class DesktopSettingsDialog {
         }
     }
 
-    private static String stateLabel(String name, boolean enabled) {
-        return name + (enabled ? "开" : "关");
-    }
-
-    private static String summarizeStates(String... parts) {
-        StringBuilder sb = new StringBuilder();
-        for (String part : parts) {
-            if (sb.length() > 0) sb.append(" · ");
-            sb.append(part);
-        }
-        return sb.toString();
-    }
-
     private static String weatherModeLabel(int mode) {
-        return mode == WeatherCardView.MODE_HOURLY ? "逐小时卡片" : "三日对比卡片";
+        return mode == WeatherCardView.MODE_HOURLY ? "逐小时" : "三日对比";
     }
 
     private String nightModeSummary() {
         boolean manual = prefs.getBoolean(DesktopConfig.KEY_NIGHT_MODE_MANUAL, false);
         boolean auto = prefs.getBoolean(DesktopConfig.KEY_NIGHT_MODE_AUTO, false);
-        if (manual) return "手动开启中 · 亮度最低";
+        if (manual) return "手动开启";
         if (auto) {
             return "定时 " + prefs.getString(DesktopConfig.KEY_NIGHT_MODE_START, DesktopConfig.DEFAULT_NIGHT_START)
                     + " ~ " + prefs.getString(DesktopConfig.KEY_NIGHT_MODE_END, DesktopConfig.DEFAULT_NIGHT_END);
         }
-        return "未开启 · 双击桌面可快速切换";
+        return "已关闭";
     }
 
     private static String join(List<String> names) {

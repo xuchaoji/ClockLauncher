@@ -6,7 +6,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Color;
-import android.graphics.Paint;
+import android.text.SpannableString;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.ForegroundColorSpan;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Sensor;
@@ -47,9 +49,16 @@ import java.util.Random;
 public class StandbyClockView extends FrameLayout {
     private static final String TAG = "StandbyClockView";
     private static final long BURN_IN_MOVE_INTERVAL_MS = 90_000L;
-    private static final long BURN_IN_ANIMATION_MS = 28_000L;
+    private boolean pageActive;
+    private boolean simpleNight;
+    private boolean controlsHidden;
+    private boolean drawerOpened;
+    private long tickPeriod = 1000L;
+    private final Runnable hideControls = () -> setControlsVisible(false);
 
     public interface OnClockActionListener {
+        void onOpenDashboard();
+        void onNightChanged(boolean night);
         void onOpenAppDrawer();
         void onOpenSettings();
     }
@@ -63,7 +72,10 @@ public class StandbyClockView extends FrameLayout {
     private TextView hintView;
     private FrameLayout bottomDockBar;
     private FrameLayout rotateButton;
-    private TextView rotateIconView;
+    private FrameLayout settingsButton;
+    private boolean resumed;
+    private long lastMinute = -1;
+    private final SimpleDateFormat calendarLabel = new SimpleDateFormat("M月d日    EEEE", Locale.CHINA);
     private View dimOverlayView;
 
     private Handler handler;
@@ -122,8 +134,8 @@ public class StandbyClockView extends FrameLayout {
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
-            updateTime();
-            handler.postDelayed(this, 1000L);
+            if (pageActive) updateTime(); else checkNightModeSchedule();
+            scheduleTick();
         }
     };
 
@@ -144,14 +156,14 @@ public class StandbyClockView extends FrameLayout {
     private final Runnable networkUpdater = new Runnable() {
         @Override public void run() {
             updateNetworkSpeed();
-            handler.postDelayed(this, 1000L);
+            handler.postDelayed(this, 2000L - System.currentTimeMillis() % 2000L);
         }
     };
 
     private final Runnable cpuUpdater = new Runnable() {
         @Override public void run() {
             if (cpuMonitorView != null && showCpu) cpuMonitorView.sample();
-            handler.postDelayed(this, 1000L);
+            handler.postDelayed(this, 2000L - System.currentTimeMillis() % 2000L);
         }
     };
 
@@ -205,7 +217,8 @@ public class StandbyClockView extends FrameLayout {
         clockView.setIncludeFontPadding(false);
         clockView.setSingleLine(true);
         clockView.setText("12:34:56");
-        clockView.setPadding(dp(12), dp(8), dp(12), dp(8));
+        clockView.setFontFeatureSettings("tnum");
+        clockView.setLetterSpacing(-0.035f);
         addView(clockView, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
         // 2. 日期文本
@@ -222,6 +235,7 @@ public class StandbyClockView extends FrameLayout {
         // 3. 电量文本
         batteryView = new TextView(getContext());
         batteryView.setSingleLine(true);
+        batteryView.setGravity(Gravity.CENTER_VERTICAL);
         batteryView.setText("电量 --%");
         batteryView.setTextColor(Color.argb(195, 255, 255, 255));
         batteryView.setTextSize(17);
@@ -235,6 +249,7 @@ public class StandbyClockView extends FrameLayout {
         networkView.setTextColor(Color.argb(185, 255, 255, 255));
         networkView.setTextSize(15);
         networkView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        networkView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         networkView.setSingleLine(false);
         networkView.setLines(2);
         networkView.setIncludeFontPadding(false);
@@ -253,51 +268,31 @@ public class StandbyClockView extends FrameLayout {
 
         // 6. CPU 曲线监控
         cpuMonitorView = new CpuMonitorView(getContext());
+        cpuMonitorView.setContentDescription("查看系统仪表盘");
+        cpuMonitorView.setOnClickListener(v -> {
+            if (actionListener != null) actionListener.onOpenDashboard();
+        });
         addView(cpuMonitorView, new LayoutParams(dp(140), dp(220)));
 
-        // 7. 底部手势与导航操作栏
+        settingsButton = control(R.drawable.ic_tune, "桌面设置");
+        settingsButton.setOnClickListener(v -> {
+            if (actionListener != null) actionListener.onOpenSettings();
+        });
         bottomDockBar = new FrameLayout(getContext());
-        GradientDrawable barBg = new GradientDrawable();
-        barBg.setColor(Color.argb(140, 20, 24, 34));
-        barBg.setCornerRadius(dp(20));
-        barBg.setStroke(dp(1), Color.argb(60, 255, 255, 255));
-        bottomDockBar.setBackground(barBg);
-        bottomDockBar.setPadding(dp(16), dp(8), dp(16), dp(8));
-
+        bottomDockBar.setBackground(controlBackground());
         hintView = new TextView(getContext());
-        hintView.setText("👉 右滑显示应用列表  |  长按桌面设置");
-        hintView.setTextColor(Color.argb(200, 255, 255, 255));
+        hintView.setTextColor(0xFFD9E9E7);
         hintView.setTextSize(13);
-        hintView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         hintView.setGravity(Gravity.CENTER);
         hintView.setSingleLine(true);
-        hintView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-
+        hintView.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_apps, 0, 0, 0);
+        hintView.setCompoundDrawablePadding(dp(9));
         bottomDockBar.addView(hintView, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-        LayoutParams dockParams = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(42), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        dockParams.bottomMargin = dp(24);
-        addView(bottomDockBar, dockParams);
-
+        addView(bottomDockBar);
         bottomDockBar.setOnClickListener(v -> {
-            if (actionListener != null) {
-                actionListener.onOpenAppDrawer();
-            }
+            if (actionListener != null) actionListener.onOpenAppDrawer();
         });
-
-        // 7.5 桌面快捷旋转并固定屏幕按钮（点击切换，长按重置为跟随系统）
-        rotateButton = new FrameLayout(getContext());
-        GradientDrawable rotateBg = new GradientDrawable();
-        rotateBg.setShape(GradientDrawable.OVAL);
-        rotateBg.setColor(Color.argb(140, 20, 24, 34));
-        rotateBg.setStroke(dp(1), Color.argb(60, 255, 255, 255));
-        rotateButton.setBackground(rotateBg);
-
-        rotateIconView = new TextView(getContext());
-        rotateIconView.setText("🔄");
-        rotateIconView.setTextSize(16);
-        rotateIconView.setGravity(Gravity.CENTER);
-        rotateButton.addView(rotateIconView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-
+        rotateButton = control(R.drawable.ic_rotate, "旋转屏幕，长按恢复跟随系统");
         rotateButton.setOnClickListener(v -> {
             v.animate().scaleX(0.82f).scaleY(0.82f).setDuration(80)
                     .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(120).start())
@@ -313,7 +308,7 @@ public class StandbyClockView extends FrameLayout {
             return true;
         });
 
-        addView(rotateButton, new LayoutParams(dp(42), dp(42)));
+
 
         // 8. 夜间模式纯黑微调遮罩
         dimOverlayView = new View(getContext()) {
@@ -325,6 +320,25 @@ public class StandbyClockView extends FrameLayout {
         dimOverlayView.setBackgroundColor(Color.BLACK);
         dimOverlayView.setVisibility(View.GONE);
         addView(dimOverlayView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+    }
+
+    private android.graphics.drawable.Drawable controlBackground() {
+        GradientDrawable fill = new GradientDrawable();
+        fill.setColor(0xFF141E25);
+        fill.setCornerRadius(dp(24));
+        return new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x447BE1C3), fill, null);
+    }
+
+    private FrameLayout control(int icon, String description) {
+        FrameLayout button = new FrameLayout(getContext());
+        button.setBackground(controlBackground());
+        button.setContentDescription(description);
+        android.widget.ImageView glyph = new android.widget.ImageView(getContext());
+        glyph.setImageResource(icon);
+        button.addView(glyph, new LayoutParams(dp(21), dp(21), Gravity.CENTER));
+        addView(button);
+        return button;
     }
 
     public void applySettings() {
@@ -342,9 +356,9 @@ public class StandbyClockView extends FrameLayout {
         } catch (IllegalArgumentException e) {
             shadow = Color.BLACK;
         }
-        clockView.setShadowLayer(10f, 4f, 4f, shadow);
+        clockView.setShadowLayer(dp(2), 0, dp(1), shadow);
         clockView.setTextSize(ClockPrefs.getDesktopTextSize(prefs));
-        clockView.setTypeface(Typeface.DEFAULT, ClockPrefs.isDesktopBold(prefs) ? Typeface.BOLD : Typeface.NORMAL);
+        clockView.setTypeface(ClockPrefs.isDesktopBold(prefs) ? Typeface.DEFAULT_BOLD : Typeface.create("sans-serif-light", Typeface.NORMAL));
 
         showDate = prefs.getBoolean(DesktopConfig.KEY_SHOW_DATE, true);
         showBattery = ClockPrefs.showDesktopBattery(prefs);
@@ -389,8 +403,7 @@ public class StandbyClockView extends FrameLayout {
         savedNormalBrightness = prefs.getFloat(DesktopConfig.KEY_NORMAL_BRIGHTNESS, DesktopConfig.DEFAULT_NORMAL_BRIGHTNESS);
         boolean isNight = determineNightModeActive();
         applyNightModeState(isNight, false);
-        // 亮度模式放在夜间模式之后处理：夜间模式优先级最高，会强制压到最低亮度
-        applyBrightnessMode();
+
 
         String format = ClockPrefs.getDesktopFormat(prefs);
         try {
@@ -399,229 +412,297 @@ public class StandbyClockView extends FrameLayout {
             formatter = ClockPrefs.createFormatter(ClockPrefs.DEFAULT_DESKTOP_FORMAT);
         }
 
+        tickPeriod = formatter.toPattern().contains("s") ? 1000L : 60_000L;
+        updateTime();
         requestLayout();
-        post(() -> {
-            requestLayoutResponsive();
-            moveClockSlightly();
-        });
+        if (resumed) scheduleUpdates();
     }
 
     public void onResume() {
+        resumed = true;
         applySettings();
+    }
+
+    public boolean isNight() { return nightModeActive; }
+
+    public void setPageActive(boolean active) {
+        if (pageActive == active) return;
+        pageActive = active;
+        if (active) {
+            updateTime();
+            updateBattery();
+            resetNetworkSample();
+        }
+        scheduleUpdates();
+    }
+
+    private void scheduleTick() {
         handler.removeCallbacks(ticker);
-        handler.post(ticker);
+        if (!resumed) return;
+        long period = pageActive ? tickPeriod : 60_000L;
+        handler.postDelayed(ticker, period - System.currentTimeMillis() % period);
+    }
+
+    private void scheduleUpdates() {
+        scheduleTick();
         handler.removeCallbacks(batteryUpdater);
-        if (showBattery) handler.post(batteryUpdater);
         handler.removeCallbacks(networkUpdater);
-        if (showNetwork) handler.post(networkUpdater);
         handler.removeCallbacks(cpuUpdater);
-        if (showCpu) handler.post(cpuUpdater);
         handler.removeCallbacks(weatherUpdater);
+        handler.removeCallbacks(burnInMover);
+        handler.removeCallbacks(hideControls);
+        handler.removeCallbacks(longPressSettingsRunnable);
+        if (!resumed || !pageActive) return;
+        revealControls();
+        handler.postDelayed(burnInMover, BURN_IN_MOVE_INTERVAL_MS);
+        if (simpleNight) return;
+        if (showBattery) handler.postDelayed(batteryUpdater, 60_000L);
+        if (showNetwork) handler.postDelayed(networkUpdater, 1000L);
+        if (showCpu) handler.post(cpuUpdater);
         if (showWeather) {
             refreshWeather(false);
             handler.postDelayed(weatherUpdater, 30 * 60 * 1000L);
         }
-        handler.removeCallbacks(burnInMover);
-        handler.postDelayed(burnInMover, 10_000L);
-        // applySettings() 已按模式决定是否监听环境光，这里只需确保恢复监听
-        if (brightnessMode() == DesktopConfig.BRIGHTNESS_MODE_AUTO && !nightModeActive) {
-            startLightSensor();
+    }
+
+    private void revealControls() {
+        if (!resumed || !pageActive) return;
+        handler.removeCallbacks(hideControls);
+        setControlsVisible(true);
+        if (simpleNight || prefs.getBoolean(DesktopConfig.KEY_HIDE_CONTROLS, true)) {
+            handler.postDelayed(hideControls, simpleNight ? 3500L : 15_000L);
         }
+    }
+
+    private void setControlsVisible(boolean visible) {
+        if (visible != controlsHidden) return;
+        controlsHidden = !visible;
+        for (View control : new View[]{settingsButton, bottomDockBar, rotateButton}) {
+            control.animate().cancel();
+            if (control.getVisibility() == GONE) continue;
+            if (visible) control.setVisibility(VISIBLE);
+            control.animate().alpha(visible ? 1 : 0).setDuration(visible ? 150 : 350)
+                    .withEndAction(() -> {
+                        if (controlsHidden && control.getVisibility() != GONE) control.setVisibility(INVISIBLE);
+                    }).start();
+        }
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        // Wake only after hit testing, so a tap on an invisible button cannot launch it.
+        boolean handled = super.dispatchTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) handler.removeCallbacks(hideControls);
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || brightnessGesture) revealControls();
+        return handled;
     }
 
     public void onPause() {
-        handler.removeCallbacks(ticker);
-        handler.removeCallbacks(burnInMover);
-        handler.removeCallbacks(batteryUpdater);
-        handler.removeCallbacks(networkUpdater);
-        handler.removeCallbacks(cpuUpdater);
-        handler.removeCallbacks(weatherUpdater);
-        handler.removeCallbacks(longPressSettingsRunnable);
-        // 退到后台就停止监听环境光，省电
+        resumed = false;
+        scheduleUpdates();
         stopLightSensor();
     }
 
-    @Override
-    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-        super.onLayout(changed, left, top, right, bottom);
-        if (changed) {
-            requestLayoutResponsive();
-        }
+    // Use fixed slots, not margins updated from onLayout: a ticking clock must not
+    // trigger a second layout pass or drift when its text changes width.
+    private boolean custom;
+    private int panelWidth, gap, edge, dockTop, statusTop, clockTop, dateTop;
+
+    private void measureSlot(View child, int width, int height) {
+        child.measure(MeasureSpec.makeMeasureSpec(Math.max(1, width), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(Math.max(1, height), MeasureSpec.EXACTLY));
     }
 
-    /**
-     * 响应式布局自适应：完美支持竖屏手机与横屏底座模式，
-     * 若用户在排版模式中自定义了位置，则精准还原用户自定义坐标。
-     */
-    private void requestLayoutResponsive() {
-        int w = getWidth();
-        int h = getHeight();
-        if (w <= 0 || h <= 0) return;
+    private void fitText(TextView view, int width, int height, int sp) {
+        float px = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                sp, getResources().getDisplayMetrics());
+        android.text.TextPaint paint = new android.text.TextPaint(view.getPaint());
+        paint.setTextSize(px);
+        float textWidth = android.text.Layout.getDesiredWidth(view.getText(), paint);
+        float scale = Math.min((width - view.getPaddingLeft() - view.getPaddingRight()) / Math.max(1f, textWidth),
+                (height - view.getPaddingTop() - view.getPaddingBottom()) / (paint.getFontSpacing() * view.getMaxLines()));
+        view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Math.max(1f, px * Math.min(1f, scale)));
+        measureSlot(view, width, height);
+    }
 
-        // 若存在自定义自由拖拽排版，则精准还原组件位置
-        if (DesktopConfig.hasPosition(prefs, DesktopConfig.COMPONENT_CLOCK)) {
-            restoreCustomPosition(clockView, DesktopConfig.COMPONENT_CLOCK);
-            restoreCustomPosition(dateView, DesktopConfig.COMPONENT_DATE);
-            restoreCustomPosition(batteryView, DesktopConfig.COMPONENT_BATTERY);
-            restoreCustomPosition(networkView, DesktopConfig.COMPONENT_NETWORK);
-            restoreCustomPosition(cpuMonitorView, DesktopConfig.COMPONENT_CPU);
-            restoreCustomPosition(weatherCardView, DesktopConfig.COMPONENT_WEATHER);
-
-            int dockW = getViewWidth(bottomDockBar);
-            int dockY = h - dp(64);
-            int btnSize = dp(42);
-            boolean hasBtn = (rotateButton != null && rotateButton.getVisibility() != View.GONE);
-            int btnMargin = hasBtn ? (btnSize + dp(14)) : 0;
-            int maxDockW = Math.max(dp(160), w - btnMargin * 2);
-            int actualDockW = Math.min(dockW, maxDockW);
-            setChildBounds(bottomDockBar, (w - actualDockW) / 2, dockY, actualDockW, dp(42));
-            layoutRotateButton(w, h, actualDockW, dockY);
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        int w = MeasureSpec.getSize(widthSpec), h = MeasureSpec.getSize(heightSpec);
+        setMeasuredDimension(w, h);
+        boolean wide = w > h;
+        gap = Math.min(dp(12), h / 30);
+        edge = Math.min(dp(wide ? 24 : 18), w / 16);
+        int control = Math.min(dp(48), Math.min(w / 6, h / 7));
+        dockTop = h - control - gap * 2;
+        measureSlot(settingsButton, control, control);
+        measureSlot(rotateButton, control, control);
+        measureSlot(bottomDockBar, Math.min(dp(146), w - 2 * (edge + control + gap)), control);
+        measureSlot(dimOverlayView, w, h);
+        int weatherW = dp(prefs.getInt(DesktopConfig.KEY_WEATHER_WIDTH, 300));
+        int cpuW = dp(prefs.getInt(DesktopConfig.KEY_CPU_WIDTH, 300));
+        int weatherH = dp(prefs.getInt(DesktopConfig.KEY_WEATHER_HEIGHT, 96));
+        int cpuH = dp(prefs.getInt(DesktopConfig.KEY_CPU_HEIGHT, 180));
+        if (simpleNight) {
+            custom = false;
+            panelWidth = 0;
+            clockTop = dockTop / 2 - Math.min(h / 2, dockTop - 2 * gap) / 2;
+            fitText(clockView, w - 2 * edge, dockTop - 2 * clockTop, ClockPrefs.getDesktopTextSize(prefs));
             return;
         }
-
-        boolean isPortrait = w < h;
-
-        int prefWeatherW = dp(prefs.getInt(DesktopConfig.KEY_WEATHER_WIDTH, 300));
-        int prefWeatherH = dp(prefs.getInt(DesktopConfig.KEY_WEATHER_HEIGHT, 96));
-        int prefCpuW = dp(prefs.getInt(DesktopConfig.KEY_CPU_WIDTH, 140));
-        int prefCpuH = dp(prefs.getInt(DesktopConfig.KEY_CPU_HEIGHT, 220));
-
-        if (isPortrait) {
-            // ============ 竖屏布局 (标准手机主屏) ============
-            // 1. 顶部天气卡片 (顶栏居中偏上)
-            int cardW = Math.min(w - dp(32), prefWeatherW);
-            int cardH = prefWeatherH;
-            setChildBounds(weatherCardView, (w - cardW) / 2, dp(54), cardW, cardH);
-
-            // 2. 电量与实时网速（天气卡片下方并排状态条）
-            int statusTop = dp(54) + cardH + dp(10);
-            setChildBounds(batteryView, dp(20), statusTop, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            setChildBounds(networkView, w - dp(180), statusTop - dp(4), dp(160), LayoutParams.WRAP_CONTENT);
-
-            // 3. 中心巨型时钟与日期
-            int clockY = Math.round(h * 0.40f) - dp(40);
-            setChildBounds(clockView, (w - getViewWidth(clockView)) / 2, clockY, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            int dateY = clockY + getViewHeight(clockView) + dp(8);
-            setChildBounds(dateView, (w - getViewWidth(dateView)) / 2, dateY, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-
-            // 4. CPU曲线面板 (紧随日期下方，居中轻量展示)
-            int cpuW = Math.min(w - dp(48), prefCpuW);
-            int cpuH = Math.min(dp(260), prefCpuH);
-            int cpuY = dateY + getViewHeight(dateView) + dp(16);
-            if (cpuY + cpuH < h - dp(90)) {
-                setChildBounds(cpuMonitorView, (w - cpuW) / 2, cpuY, cpuW, cpuH);
-            } else {
-                setChildBounds(cpuMonitorView, (w - cpuW) / 2, h - dp(80) - cpuH, cpuW, cpuH);
+        custom = DesktopConfig.hasPosition(prefs, DesktopConfig.COMPONENT_CLOCK);
+        if (custom) {
+            clockView.setTextSize(ClockPrefs.getDesktopTextSize(prefs));
+            batteryView.setTextSize(prefs.getInt(DesktopConfig.KEY_BATTERY_SIZE, 15));
+            networkView.setTextSize(prefs.getInt(DesktopConfig.KEY_NETWORK_SIZE, 13));
+            dateView.setTextSize(prefs.getInt(DesktopConfig.KEY_DATE_SIZE, 17));
+            measureSlot(weatherCardView, Math.min(weatherW, w), Math.min(weatherH, h));
+            measureSlot(cpuMonitorView, Math.min(cpuW, w), Math.min(cpuH, h));
+            for (TextView view : new TextView[]{dateView, batteryView, networkView}) {
+                view.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST));
             }
+            int cw = Math.min(w, (int)Math.ceil(android.text.Layout.getDesiredWidth(clockView.getText(), clockView.getPaint())) + dp(4));
+            int ch = Math.min(h, (int)Math.ceil(clockView.getPaint().getFontSpacing()));
+            if (cw < w && !overlapsCustomWidgets(w, h, cw, ch)) {
+                measureSlot(clockView, cw, ch);
+                return;
+            }
+            // A landscape preset may not fit after rotation. Never overwrite it.
+            custom = false;
+        }
+        int usable = w - edge * 2;
+        panelWidth = wide && (showWeather || showCpu) ? Math.min(usable * 39 / 100,
+                Math.max(showWeather ? weatherW : 0, showCpu ? cpuW : 0)) : 0;
+        int main = usable - (panelWidth > 0 ? panelWidth + edge : 0);
+        if (wide) measureSlot(bottomDockBar, Math.min(bottomDockBar.getMeasuredWidth(),
+                main - 2 * (control + gap)), control);
+        int statusH = (showBattery || showNetwork) ? Math.min(dp(52), h / 7) : 0;
+        int dateH = showDate ? Math.min(dp(40), h / 9) : 0;
+        int available = dockTop - gap * 3 - statusH - dateH;
+        int panels = wide ? h - gap * 4 : available * 62 / 100;
+        int wh = showWeather ? Math.min(weatherH, showCpu ? panels * 38 / 100 : panels) : 0;
+        int ph = showCpu ? Math.min(cpuH, panels - wh) : 0;
+        int col = wide ? panelWidth : usable;
+        measureSlot(weatherCardView, Math.min(col, weatherW), wh);
+        measureSlot(cpuMonitorView, Math.min(col, cpuW), ph);
+        statusTop = gap * 2;
+        fitText(batteryView, main * 42 / 100, statusH, prefs.getInt(DesktopConfig.KEY_BATTERY_SIZE, 15));
+        fitText(networkView, main / 2, statusH, prefs.getInt(DesktopConfig.KEY_NETWORK_SIZE, 13));
+        int begin = statusTop + statusH + (wide || !showWeather ? 0 : wh + gap);
+        int end = dockTop - gap - (wide || !showCpu ? 0 : ph + gap);
+        int clockH = Math.min(dp(220), end - begin - dateH);
+        clockTop = begin + (end - begin - clockH - dateH) / 2;
+        fitText(clockView, main, clockH, ClockPrefs.getDesktopTextSize(prefs));
+        int extra = Math.max(0, clockH - (int)clockView.getPaint().getFontSpacing());
+        dateTop = clockTop + clockH - extra / 2;
+        fitText(dateView, main, dateH, prefs.getInt(DesktopConfig.KEY_DATE_SIZE, 17));
+    }
 
-            // 5. 底部右滑提示胶囊与旋转按钮
-            int dockW = getViewWidth(bottomDockBar);
-            int dockH = dp(42);
-            int dockY = h - dp(64);
-            int btnSize = dp(42);
-            boolean hasBtn = (rotateButton != null && rotateButton.getVisibility() != View.GONE);
-            int btnMargin = hasBtn ? (btnSize + dp(14)) : 0;
-            int maxDockW = Math.max(dp(160), w - btnMargin * 2);
-            int actualDockW = Math.min(dockW, maxDockW);
-            setChildBounds(bottomDockBar, (w - actualDockW) / 2, dockY, actualDockW, dockH);
-            layoutRotateButton(w, h, actualDockW, dockY);
+    private android.graphics.Rect customBounds(String id, int w, int h, int width, int height) {
+        int x = Math.round(clamp(DesktopConfig.getX(prefs, id), 0, 1) * (w - width));
+        int y = Math.round(clamp(DesktopConfig.getY(prefs, id), 0, 1) * (h - height));
+        return new android.graphics.Rect(x, y, x + width, y + height);
+    }
+
+    private boolean overlapsCustomWidgets(int w, int h, int cw, int ch) {
+        android.graphics.Rect clock = customBounds(DesktopConfig.COMPONENT_CLOCK, w, h, cw, ch);
+        clock.inset(0, ch / 8); // Ignore font ascent/descent whitespace.
+        java.util.ArrayList<android.graphics.Rect> occupied = new java.util.ArrayList<>();
+        int dockHalf = bottomDockBar.getMeasuredWidth() / 2 + gap + settingsButton.getMeasuredWidth();
+        android.graphics.Rect dock = new android.graphics.Rect(w / 2 - dockHalf, dockTop,
+                w / 2 + dockHalf, dockTop + settingsButton.getMeasuredHeight());
+        if (android.graphics.Rect.intersects(dock, clock)) return true;
+        occupied.add(dock);
+        occupied.add(clock);
+        View[] views = {weatherCardView, cpuMonitorView, dateView, batteryView, networkView};
+        String[] ids = {DesktopConfig.COMPONENT_WEATHER, DesktopConfig.COMPONENT_CPU,
+                DesktopConfig.COMPONENT_DATE, DesktopConfig.COMPONENT_BATTERY, DesktopConfig.COMPONENT_NETWORK};
+        for (int i = 0; i < views.length; i++) {
+            View v = views[i];
+            if (v.getVisibility() == GONE) continue;
+            android.graphics.Rect bounds = customBounds(ids[i], w, h, v.getMeasuredWidth(), v.getMeasuredHeight());
+            for (android.graphics.Rect other : occupied) {
+                if (android.graphics.Rect.intersects(bounds, other)) return true;
+            }
+            occupied.add(bounds);
+        }
+        return false;
+    }
+
+    private void place(View view, int x, int y) {
+        if (view.getVisibility() != GONE) view.layout(x, y, x + view.getMeasuredWidth(), y + view.getMeasuredHeight());
+    }
+
+    private void restore(View view, String id) {
+        android.graphics.Rect bounds = customBounds(id, getWidth(), getHeight(), view.getMeasuredWidth(), view.getMeasuredHeight());
+        place(view, bounds.left, bounds.top);
+    }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        int w = right - left, h = bottom - top;
+        int start = edge + (panelWidth > 0 && !custom ? panelWidth + edge : 0);
+        int center = (start + w - edge) / 2;
+        if (simpleNight) {
+            place(clockView, edge, clockTop);
+        } else if (custom) {
+            restore(clockView, DesktopConfig.COMPONENT_CLOCK);
+            restore(dateView, DesktopConfig.COMPONENT_DATE);
+            restore(weatherCardView, DesktopConfig.COMPONENT_WEATHER);
+            restore(cpuMonitorView, DesktopConfig.COMPONENT_CPU);
+            restore(batteryView, DesktopConfig.COMPONENT_BATTERY);
+            restore(networkView, DesktopConfig.COMPONENT_NETWORK);
         } else {
-            // ============ 横屏布局 (桌面待机时钟) ============
-            // 1. 左上角：天气卡片
-            int cardW = prefWeatherW;
-            int cardH = prefWeatherH;
-            setChildBounds(weatherCardView, dp(24), dp(18), cardW, cardH);
-
-            // 2. 右上角：日期与电量
-            setChildBounds(dateView, w - getViewWidth(dateView) - dp(24), dp(18), LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            setChildBounds(batteryView, w - getViewWidth(batteryView) - dp(24), dp(54), LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-
-            // 3. 正中央：大时钟
-            setChildBounds(clockView, (w - getViewWidth(clockView)) / 2, (h - getViewHeight(clockView)) / 2, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-
-            // 4. 左侧中间偏下：CPU监控
-            int cpuW = prefCpuW;
-            int cpuH = prefCpuH;
-            setChildBounds(cpuMonitorView, dp(24), (h - cpuH) / 2 + dp(20), cpuW, cpuH);
-
-            // 5. 右下角：网速
-            setChildBounds(networkView, w - dp(180), h - dp(70), dp(160), LayoutParams.WRAP_CONTENT);
-
-            // 6. 底部中央：导航与操作提示
-            int dockW = getViewWidth(bottomDockBar);
-            int dockY = h - dp(56);
-            int btnSize = dp(42);
-            boolean hasBtn = (rotateButton != null && rotateButton.getVisibility() != View.GONE);
-            int btnMargin = hasBtn ? (btnSize + dp(14)) : 0;
-            int maxDockW = Math.max(dp(160), w - btnMargin * 2);
-            int actualDockW = Math.min(dockW, maxDockW);
-            setChildBounds(bottomDockBar, (w - actualDockW) / 2, dockY, actualDockW, dp(42));
-            layoutRotateButton(w, h, actualDockW, dockY);
+            boolean wide = w > h;
+            int panelCenter = wide ? edge + panelWidth / 2 : w / 2;
+            int wh = showWeather ? weatherCardView.getMeasuredHeight() : 0;
+            int ph = showCpu ? cpuMonitorView.getMeasuredHeight() : 0;
+            int space = showWeather && showCpu ? gap : 0;
+            int panelY = wide ? (h - wh - ph - space) / 2 : statusTop + batteryView.getMeasuredHeight();
+            place(weatherCardView, panelCenter - weatherCardView.getMeasuredWidth() / 2, panelY);
+            place(cpuMonitorView, panelCenter - cpuMonitorView.getMeasuredWidth() / 2,
+                    wide ? panelY + wh + space : dockTop - gap * 2 - ph);
+            place(batteryView, start, statusTop);
+            place(networkView, w - edge - networkView.getMeasuredWidth(), statusTop);
+            place(clockView, start, clockTop);
+            place(dateView, start, dateTop);
+        }
+        int dockW = bottomDockBar.getMeasuredWidth();
+        int button = settingsButton.getMeasuredWidth();
+        int dockX = center - dockW / 2;
+        place(bottomDockBar, dockX, dockTop);
+        place(settingsButton, dockX - gap - button, dockTop);
+        place(rotateButton, dockX + dockW + gap, dockTop);
+        place(dimOverlayView, 0, 0);
+        if (changed) {
+            for (int i = 0; i < getChildCount(); i++) {
+                getChildAt(i).setTranslationX(0);
+                getChildAt(i).setTranslationY(0);
+            }
         }
     }
 
-    private void layoutRotateButton(int w, int h, int dockW, int dockY) {
-        if (rotateButton == null || rotateButton.getVisibility() == View.GONE) return;
-        int btnSize = dp(42);
-        int targetX = w - btnSize - dp(16);
-        setChildBounds(rotateButton, targetX, dockY, btnSize, btnSize);
-        rotateButton.bringToFront();
-    }
-
-    private void restoreCustomPosition(View view, String component) {
-        if (view == null || !DesktopConfig.hasPosition(prefs, component)) return;
-        int vw = getViewWidth(view);
-        int vh = getViewHeight(view);
-        int w = getWidth();
-        int h = getHeight();
-        float maxX = Math.max(0, w - vw);
-        float maxY = Math.max(0, h - vh);
-        float ratioX = clamp(DesktopConfig.getX(prefs, component), 0f, 1f);
-        float ratioY = clamp(DesktopConfig.getY(prefs, component), 0f, 1f);
-        int targetX = Math.round(ratioX * maxX);
-        int targetY = Math.round(ratioY * maxY);
-
-        int reqW = LayoutParams.WRAP_CONTENT;
-        int reqH = LayoutParams.WRAP_CONTENT;
-        if (view == weatherCardView) {
-            reqW = dp(prefs.getInt(DesktopConfig.KEY_WEATHER_WIDTH, 290));
-            reqH = dp(prefs.getInt(DesktopConfig.KEY_WEATHER_HEIGHT, 96));
-        } else if (view == cpuMonitorView) {
-            reqW = dp(prefs.getInt(DesktopConfig.KEY_CPU_WIDTH, 140));
-            reqH = dp(prefs.getInt(DesktopConfig.KEY_CPU_HEIGHT, 220));
-        } else if (view == networkView) {
-            reqW = dp(160);
-        }
-        setChildBounds(view, targetX, targetY, reqW, reqH);
-    }
-
-    private void setChildBounds(View view, int x, int y, int width, int height) {
-        if (view == null) return;
-        LayoutParams lp = (LayoutParams) view.getLayoutParams();
-        if (lp == null) lp = new LayoutParams(width, height);
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.leftMargin = Math.max(0, x);
-        lp.topMargin = Math.max(0, y);
-        if (width != LayoutParams.WRAP_CONTENT && width != LayoutParams.MATCH_PARENT) {
-            lp.width = width;
-        }
-        if (height != LayoutParams.WRAP_CONTENT && height != LayoutParams.MATCH_PARENT) {
-            lp.height = height;
-        }
-        lp.rightMargin = 0;
-        lp.bottomMargin = 0;
-        view.setLayoutParams(lp);
-    }
+    private static final java.util.regex.Pattern TIME_WITH_SECONDS =
+            java.util.regex.Pattern.compile("[0-9]{1,2}:[0-9]{2}:[0-9]{2}");
 
     private void updateTime() {
         if (formatter == null) formatter = ClockPrefs.createFormatter(ClockPrefs.DEFAULT_DESKTOP_FORMAT);
-        clockView.setText(formatter.format(new Date()));
-        checkNightModeSchedule();
+        Date now = new Date();
+        String time = formatter.format(now);
+        if (TIME_WITH_SECONDS.matcher(time).matches()) {
+            SpannableString face = new SpannableString(time);
+            int start = time.lastIndexOf(':');
+            face.setSpan(new RelativeSizeSpan(0.48f), start, time.length(), 0);
+            face.setSpan(new ForegroundColorSpan(clockView.getCurrentTextColor() == Color.WHITE
+                    ? 0xFF7BE1C3 : clockView.getCurrentTextColor()), start, time.length(), 0);
+            clockView.setText(face);
+        } else if (!time.contentEquals(clockView.getText())) clockView.setText(time);
+        if (lastMinute != now.getTime() / 60000L) {
+            lastMinute = now.getTime() / 60000L;
+            updateDate();
+            checkNightModeSchedule();
+        }
     }
 
     private void updateDate() {
-        if (dateView == null) return;
-        dateView.setText(new SimpleDateFormat("yyyy-MM-dd EEEE", Locale.CHINA).format(new Date()));
+        dateView.setText(calendarLabel.format(new Date()));
     }
 
     private void updateBattery() {
@@ -636,14 +717,14 @@ public class StandbyClockView extends FrameLayout {
         int status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
         int percent = scale > 0 && level >= 0 ? Math.round(level * 100f / scale) : -1;
         boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
-        String text = (charging ? "⚡ " : "") + "电量 " + (percent >= 0 ? percent + "%" : "--%");
+        String text = (charging ? "充电中  " : "电量  ") + (percent >= 0 ? percent + "%" : "--%");
         batteryView.setText(text);
     }
 
     private void resetNetworkSample() {
         lastRxBytes = TrafficStats.getTotalRxBytes();
         lastTxBytes = TrafficStats.getTotalTxBytes();
-        lastNetworkSampleMs = System.currentTimeMillis();
+        lastNetworkSampleMs = SystemClock.elapsedRealtime();
         if (networkView != null && showNetwork) networkView.setText(networkSpeedText("0 B/s", "0 B/s"));
     }
 
@@ -651,7 +732,7 @@ public class StandbyClockView extends FrameLayout {
         if (networkView == null || !showNetwork) return;
         long rxBytes = TrafficStats.getTotalRxBytes();
         long txBytes = TrafficStats.getTotalTxBytes();
-        long now = System.currentTimeMillis();
+        long now = SystemClock.elapsedRealtime();
         if (rxBytes == TrafficStats.UNSUPPORTED || txBytes == TrafficStats.UNSUPPORTED) {
             networkView.setText(networkSpeedText("--", "--"));
             return;
@@ -676,7 +757,7 @@ public class StandbyClockView extends FrameLayout {
     }
 
     private String networkSpeedText(String download, String upload) {
-        return String.format(Locale.getDefault(), "↓ %9s\n↑ %9s", download, upload);
+        return String.format(Locale.getDefault(), "↓ %8s\n↑ %8s", download, upload);
     }
 
     private String formatSpeed(double bytesPerSecond) {
@@ -705,88 +786,17 @@ public class StandbyClockView extends FrameLayout {
     }
 
     private void moveClockSlightly() {
-        if (getWidth() <= 0 || getHeight() <= 0) return;
-        animateBurnInSafely(clockView, dp(24), dp(24), dp(8));
-        animateBurnInSafely(dateView, dp(16), dp(16), dp(5));
-        animateBurnInSafely(batteryView, dp(14), dp(14), dp(4));
-        animateBurnInSafely(networkView, dp(14), dp(12), dp(4));
-        animateBurnInSafely(weatherCardView, dp(16), dp(16), dp(5));
-        if (cpuMonitorView != null && showCpu) {
-            animateBurnInSafely(cpuMonitorView, dp(12), dp(18), dp(4));
+        // One discreet reposition instead of 28 seconds of full-rate GPU rendering.
+        int dx = Math.round(randomOffset(dp(simpleNight ? 14 : 5)));
+        int dy = Math.round(randomOffset(simpleNight ? getHeight() / 5 : dp(5)));
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child == dimOverlayView || child.getVisibility() == GONE) continue;
+            boolean control = child == bottomDockBar || child == settingsButton || child == rotateButton;
+            int bottom = simpleNight && !control ? dockTop - gap : getHeight();
+            child.setTranslationX(clampInt(dx, -child.getLeft(), getWidth() - child.getRight()));
+            child.setTranslationY(clampInt(simpleNight && control ? 0 : dy, -child.getTop(), bottom - child.getBottom()));
         }
-        if (rotateButton != null && rotateButton.getVisibility() == View.VISIBLE) {
-            animateBurnInSafely(rotateButton, dp(10), dp(10), dp(3));
-        }
-    }
-
-    private void animateBurnInSafely(View view, int desiredMaxX, int desiredMaxY, int step) {
-        if (view == null || view.getVisibility() != View.VISIBLE) return;
-        int vw = getViewWidth(view);
-        int vh = getViewHeight(view);
-        if (vw <= 0 || vh <= 0) return;
-
-        float curTransX = view.getTranslationX();
-        float curTransY = view.getTranslationY();
-        if (Math.abs(curTransX) > desiredMaxX * 2f) view.setTranslationX(0f);
-        if (Math.abs(curTransY) > desiredMaxY * 2f) view.setTranslationY(0f);
-
-        float targetX = nextSafeOffset(curTransX, -desiredMaxX, desiredMaxX, step);
-        float targetY = nextSafeOffset(curTransY, -desiredMaxY, desiredMaxY, step);
-        view.animate().translationX(targetX).translationY(targetY)
-                .setDuration(BURN_IN_ANIMATION_MS).start();
-    }
-
-    private float nextSafeOffset(float current, float min, float max, int step) {
-        if (min > max) return 0f;
-        float clamped = clamp(current, min, max);
-        float target = clamped + randomOffset(Math.max(1, step));
-        return clamp(target, min, max);
-    }
-
-    private int getViewWidth(View view) {
-        if (view == null) return 0;
-        if (view instanceof TextView && view != networkView) {
-            TextView tv = (TextView) view;
-            CharSequence cs = tv.getText();
-            if (cs != null && cs.length() > 0) {
-                float textW = tv.getPaint().measureText(cs.toString());
-                int paddingW = tv.getCompoundPaddingLeft() + tv.getCompoundPaddingRight();
-                return (int) Math.ceil(textW + paddingW);
-            }
-        }
-        int w = view.getWidth();
-        if (w > 0) return w;
-        w = view.getMeasuredWidth();
-        if (w > 0) return w;
-        if (getWidth() > 0 && getHeight() > 0) {
-            view.measure(
-                    MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.AT_MOST),
-                    MeasureSpec.makeMeasureSpec(getHeight(), MeasureSpec.AT_MOST));
-            return view.getMeasuredWidth();
-        }
-        return 0;
-    }
-
-    private int getViewHeight(View view) {
-        if (view == null) return 0;
-        if (view instanceof TextView && view != networkView) {
-            TextView tv = (TextView) view;
-            Paint.FontMetrics fm = tv.getPaint().getFontMetrics();
-            float textH = fm.bottom - fm.top;
-            int paddingH = tv.getCompoundPaddingTop() + tv.getCompoundPaddingBottom();
-            return (int) Math.ceil(textH + paddingH);
-        }
-        int h = view.getHeight();
-        if (h > 0) return h;
-        h = view.getMeasuredHeight();
-        if (h > 0) return h;
-        if (getWidth() > 0 && getHeight() > 0) {
-            view.measure(
-                    MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.AT_MOST),
-                    MeasureSpec.makeMeasureSpec(getHeight(), MeasureSpec.AT_MOST));
-            return view.getMeasuredHeight();
-        }
-        return 0;
     }
 
     private void cycleWeatherMode() {
@@ -795,8 +805,7 @@ public class StandbyClockView extends FrameLayout {
         int nextMode = (currentMode == WeatherCardView.MODE_DAILY) ? WeatherCardView.MODE_HOURLY : WeatherCardView.MODE_DAILY;
         weatherCardView.setCardMode(nextMode);
         prefs.edit().putInt(DesktopConfig.KEY_WEATHER_MODE, nextMode).apply();
-        String modeName = (nextMode == WeatherCardView.MODE_DAILY) ? "三日对比卡片" : "逐小时走势卡片";
-        Toast.makeText(getContext(), "切换为: " + modeName, Toast.LENGTH_SHORT).show();
+        weatherCardView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
     }
 
     private void updateWeatherDisplay() {
@@ -895,7 +904,8 @@ public class StandbyClockView extends FrameLayout {
                 brightnessGesture = false;
                 gestureDetermined = false;
                 movedDuringTouch = false;
-                handler.postDelayed(longPressSettingsRunnable, 800L);
+                drawerOpened = false;
+                handler.postDelayed(longPressSettingsRunnable, ViewConfiguration.getLongPressTimeout());
                 return true;
 
             case MotionEvent.ACTION_MOVE:
@@ -929,7 +939,8 @@ public class StandbyClockView extends FrameLayout {
                 }
 
                 // 向上滑动快捷呼出应用列表
-                if (dy < -dp(70) && Math.abs(dy) > Math.abs(dx) * 1.3f) {
+                if (!drawerOpened && dy < -dp(70) && Math.abs(dy) > Math.abs(dx) * 1.3f) {
+                    drawerOpened = true;
                     if (actionListener != null) {
                         actionListener.onOpenAppDrawer();
                     }
@@ -947,7 +958,7 @@ public class StandbyClockView extends FrameLayout {
                     // 1. 判断是否为水平右滑手势 (向右滑动 或 向左滑动超过阈值)
                     if (Math.abs(totalDx) > dp(50) && Math.abs(totalDx) > Math.abs(totalDy) * 1.2f) {
                         if (actionListener != null) {
-                            actionListener.onOpenAppDrawer();
+                            if (totalDx < 0) actionListener.onOpenDashboard(); else actionListener.onOpenAppDrawer();
                         }
                         return true;
                     }
@@ -992,10 +1003,22 @@ public class StandbyClockView extends FrameLayout {
     }
 
     private void applyNightModeState(boolean night, boolean showToast) {
-        this.nightModeActive = night;
+        boolean changed = nightModeActive != night;
+        nightModeActive = night;
+        simpleNight = night && prefs.getBoolean(DesktopConfig.KEY_NIGHT_SIMPLE, false);
+        setBackgroundColor(night || prefs.getBoolean(DesktopConfig.KEY_OLED, false) ? Color.BLACK : 0xFF060A0D);
+        dateView.setVisibility(!simpleNight && showDate ? VISIBLE : GONE);
+        batteryView.setVisibility(!simpleNight && showBattery ? VISIBLE : GONE);
+        networkView.setVisibility(!simpleNight && showNetwork ? VISIBLE : GONE);
+        cpuMonitorView.setVisibility(!simpleNight && showCpu ? VISIBLE : GONE);
+        weatherCardView.setVisibility(!simpleNight && showWeather ? VISIBLE : GONE);
+        for (int i = 0; i < getChildCount(); i++) {
+            getChildAt(i).setTranslationX(0);
+            getChildAt(i).setTranslationY(0);
+        }
         if (night) {
             float cur = currentBrightness();
-            if (cur > 0.05f) {
+            if (changed && showToast && cur > 0.05f && brightnessMode() == DesktopConfig.BRIGHTNESS_MODE_MANUAL) {
                 savedNormalBrightness = cur;
                 prefs.edit().putFloat(DesktopConfig.KEY_NORMAL_BRIGHTNESS, savedNormalBrightness).apply();
             }
@@ -1012,7 +1035,7 @@ public class StandbyClockView extends FrameLayout {
                 }
             }
             if (showToast) {
-                Toast.makeText(getContext(), "🌙 已开启夜间模式（亮度最小）", Toast.LENGTH_SHORT).show();
+                Toast.makeText(getContext(), "已开启夜间模式", Toast.LENGTH_SHORT).show();
             }
         } else {
             float restore = (savedNormalBrightness > 0.05f) ? savedNormalBrightness
@@ -1022,12 +1045,18 @@ public class StandbyClockView extends FrameLayout {
                 dimOverlayView.setVisibility(View.GONE);
             }
             if (showToast) {
-                Toast.makeText(getContext(), "☀️ 已退出夜间模式", Toast.LENGTH_SHORT).show();
+                Toast.makeText(getContext(), "已退出夜间模式", Toast.LENGTH_SHORT).show();
             }
         }
         // 夜间模式进入/退出会改变亮度归属：进入时让自动亮度让位，退出时恢复原模式
         applyBrightnessMode();
-        updateHintText();
+        if (changed && actionListener != null) actionListener.onNightChanged(night);
+        if (changed && resumed) {
+            resetNetworkSample();
+            updateBattery();
+            scheduleUpdates();
+            requestLayout();
+        }
     }
 
     private void toggleNightModeManual() {
@@ -1083,16 +1112,12 @@ public class StandbyClockView extends FrameLayout {
 
     private void updateHintText() {
         if (hintView == null) return;
-        int percent = Math.round(currentBrightness() * 100);
-        if (nightModeActive) {
-            hintView.setText("🌙 夜间待机 (" + Math.max(1, percent) + "%) · 双击退出 · 右滑列表");
-        } else if (brightnessMode() == DesktopConfig.BRIGHTNESS_MODE_AUTO) {
-            hintView.setText("🔆 自动亮度 " + Math.max(1, percent) + "% · 右滑列表 · 长按设置");
-        } else if (brightnessMode() == DesktopConfig.BRIGHTNESS_MODE_SYSTEM) {
-            hintView.setText("🔆 系统亮度 · 右滑列表 · 长按设置");
-        } else {
-            hintView.setText("👉 亮度 " + Math.max(1, percent) + "% · 右滑列表 · 长按设置");
+        String label = nightModeActive ? "夜间" : brightnessMode() == DesktopConfig.BRIGHTNESS_MODE_AUTO
+                ? "自动" : brightnessMode() == DesktopConfig.BRIGHTNESS_MODE_SYSTEM ? "系统" : "亮度";
+        if (brightnessMode() != DesktopConfig.BRIGHTNESS_MODE_SYSTEM || nightModeActive) {
+            label += " " + Math.max(1, Math.round(currentBrightness() * 100)) + "%";
         }
+        hintView.setText("应用  ·  " + label);
     }
 
     // ==================== 亮度模式：手动 / 自动(环境光) / 跟随系统 ====================
@@ -1106,7 +1131,8 @@ public class StandbyClockView extends FrameLayout {
      * 依据当前亮度模式注册/注销环境光监听。
      * 夜间模式优先级最高：夜间模式期间不接管亮度，避免把屏幕"调亮"破坏睡眠场景。
      */
-    private void applyBrightnessMode() {        int mode = brightnessMode();
+    private void applyBrightnessMode() {
+        int mode = brightnessMode();
         if (mode == DesktopConfig.BRIGHTNESS_MODE_AUTO && !nightModeActive) {
             startLightSensor();
             if (ambientLux >= 0f) {
@@ -1126,6 +1152,7 @@ public class StandbyClockView extends FrameLayout {
     }
 
     private void startLightSensor() {
+        if (!resumed) return;
         if (sensorManager == null) {
             sensorManager = (SensorManager) getContext().getSystemService(Context.SENSOR_SERVICE);
         }

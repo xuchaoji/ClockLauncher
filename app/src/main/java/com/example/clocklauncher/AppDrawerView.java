@@ -10,10 +10,13 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Typeface;
+import android.content.res.ColorStateList;
+import android.view.inputmethod.EditorInfo;
+import com.example.clocklauncher.DrawerUi.Icon;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,8 +25,9 @@ import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.AttributeSet;
+import android.util.LruCache;
+import android.util.Log;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
@@ -47,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
  * 现代全量应用抽屉：
@@ -67,7 +72,7 @@ public class AppDrawerView extends LinearLayout {
         public String label;
         public String packageName;
         public String activityName;
-        public Drawable icon;
+        public ComponentName component;
         public Intent launchIntent;
         public boolean isSystemApp;
         public String searchKey;
@@ -75,7 +80,7 @@ public class AppDrawerView extends LinearLayout {
 
     private EditText searchEdit;
     private TextView countView;
-    private TextView btnClearSearch;
+    private View btnClearSearch;
     private RecyclerView recyclerView;
     private ProgressBar loadingBar;
     private TextView emptyView;
@@ -85,12 +90,17 @@ public class AppDrawerView extends LinearLayout {
     private AppAdapter adapter;
     private GridLayoutManager gridLayoutManager;
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private ExecutorService executor;
+    private boolean pageActive = true;
+    private int generation;
+    // 缓存只保存缩放后的像素，不持有系统包资源、Drawable 回调或 Activity。
+    private final LruCache<ComponentName, Bitmap> icons = new LruCache<ComponentName, Bitmap>(3 * 1024 * 1024) {
+        @Override protected int sizeOf(ComponentName key, Bitmap value) {
+            return value.getAllocationByteCount();
+        }
+    };
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private OnDrawerActionListener actionListener;
-
-    private float touchDownX;
-    private float touchDownY;
 
     /** 状态栏高度（像素）；应用列表页会显示状态栏，头部需按此留出让位空间。 */
     private int statusBarInset = 0;
@@ -103,7 +113,7 @@ public class AppDrawerView extends LinearLayout {
     public void setStatusBarInset(int insetPx) {
         this.statusBarInset = Math.max(0, insetPx);
         if (headerContainer != null) {
-            headerContainer.setPadding(dp(16), statusBarInset + dp(12), dp(16), dp(10));
+            headerContainer.setPadding(dp(10), statusBarInset + dp(8), dp(10), dp(2));
         }
     }
 
@@ -126,128 +136,87 @@ public class AppDrawerView extends LinearLayout {
 
     private void init() {
         setOrientation(VERTICAL);
-        setBackgroundColor(Color.parseColor("#0C101A")); // 现代极简深色桌面背景
+        setBackgroundColor(DrawerUi.BG); // 现代极简深色桌面背景
 
         buildHeader();
         buildContent();
-        loadInstalledApps();
+    }
+
+    private View action(Icon icon, String label, OnClickListener listener) {
+        View view = DrawerUi.icon(getContext(), icon, DrawerUi.TEXT, 23);
+        view.setContentDescription(label);
+        view.setBackground(DrawerUi.feedback(Color.TRANSPARENT, dp(24)));
+        view.setOnClickListener(listener);
+        view.setFocusable(true);
+        return view;
     }
 
     private void buildHeader() {
-        // 顶部搜索与操作容器
-        LinearLayout header = new LinearLayout(getContext());
-        header.setOrientation(VERTICAL);
-        header.setPadding(dp(16), statusBarInset > 0 ? statusBarInset + dp(12) : dp(44), dp(16), dp(10));
-        GradientDrawable headerBg = new GradientDrawable();
-        headerBg.setColors(new int[]{Color.parseColor("#1B2232"), Color.parseColor("#0C101A")});
-        header.setBackground(headerBg);
-        headerContainer = header;
-
-        // 第 1 行：返回时钟按钮 + 搜索框 + 菜单
+        headerContainer = new LinearLayout(getContext());
+        headerContainer.setOrientation(VERTICAL);
+        setStatusBarInset(statusBarInset);
         LinearLayout searchRow = new LinearLayout(getContext());
-        searchRow.setOrientation(HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        // 返回时钟胶囊按钮
-        TextView btnBack = new TextView(getContext());
-        btnBack.setText("◀ 时钟");
-        btnBack.setTextColor(Color.WHITE);
-        btnBack.setTextSize(14);
-        btnBack.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        btnBack.setGravity(Gravity.CENTER);
-        btnBack.setPadding(dp(12), dp(8), dp(12), dp(8));
-        GradientDrawable backBg = new GradientDrawable();
-        backBg.setColor(Color.argb(90, 255, 255, 255));
-        backBg.setCornerRadius(dp(16));
-        btnBack.setBackground(backBg);
-        btnBack.setOnClickListener(v -> {
+        searchRow.addView(action(Icon.BACK, "返回时钟", v -> {
             hideKeyboard();
             if (actionListener != null) actionListener.onBackToClock();
-        });
-        searchRow.addView(btnBack, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        }), new LayoutParams(dp(48), dp(48)));
 
-        // 搜索输入框包裹容器
-        FrameLayout searchContainer = new FrameLayout(getContext());
-        GradientDrawable searchBg = new GradientDrawable();
-        searchBg.setColor(Color.argb(130, 32, 40, 58));
-        searchBg.setCornerRadius(dp(20));
-        searchBg.setStroke(dp(1), Color.argb(60, 255, 255, 255));
-        searchContainer.setBackground(searchBg);
-        searchContainer.setPadding(dp(14), dp(2), dp(14), dp(2));
-
+        LinearLayout search = new LinearLayout(getContext());
+        search.setGravity(Gravity.CENTER_VERTICAL);
+        search.setBackground(DrawerUi.rounded(DrawerUi.PANEL, dp(24)));
+        search.setMinimumHeight(dp(48));
+        search.addView(DrawerUi.icon(getContext(), Icon.SEARCH, DrawerUi.DIM, 20),
+                new LayoutParams(dp(44), dp(48)));
         searchEdit = new EditText(getContext());
-        searchEdit.setHint("🔍 搜索应用...");
-        searchEdit.setHintTextColor(Color.argb(140, 200, 210, 230));
-        searchEdit.setTextColor(Color.WHITE);
-        searchEdit.setTextSize(14);
+        searchEdit.setHint("搜索应用");
+        searchEdit.setHintTextColor(DrawerUi.DIM);
+        searchEdit.setTextColor(DrawerUi.TEXT);
+        searchEdit.setTextSize(15);
         searchEdit.setBackground(null);
         searchEdit.setSingleLine(true);
-        searchEdit.setPadding(dp(4), dp(8), dp(32), dp(8));
-        searchContainer.addView(searchEdit, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
-
-        // 搜索清除按钮 (X)
-        btnClearSearch = new TextView(getContext());
-        btnClearSearch.setText("✕");
-        btnClearSearch.setTextColor(Color.argb(180, 255, 255, 255));
-        btnClearSearch.setTextSize(14);
-        btnClearSearch.setGravity(Gravity.CENTER);
+        searchEdit.setPadding(0, dp(6), dp(6), dp(6));
+        searchEdit.setMinimumHeight(dp(48));
+        searchEdit.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchEdit.setOnEditorActionListener((v, id, event) -> {
+            if (id != EditorInfo.IME_ACTION_SEARCH) return false;
+            hideKeyboard();
+            return true;
+        });
+        search.addView(searchEdit, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        btnClearSearch = action(Icon.CLEAR, "清除搜索", v -> searchEdit.setText(""));
         btnClearSearch.setVisibility(GONE);
-        btnClearSearch.setPadding(dp(8), dp(8), dp(8), dp(8));
-        btnClearSearch.setOnClickListener(v -> searchEdit.setText(""));
-        searchContainer.addView(btnClearSearch, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
+        search.addView(btnClearSearch, new LayoutParams(dp(48), dp(48)));
+        searchRow.addView(search, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        searchRow.addView(action(Icon.CONTROLS, "快捷菜单", v -> {
+            hideKeyboard();
+            showQuickMenu();
+        }), new LayoutParams(dp(48), dp(48)));
+        headerContainer.addView(searchRow);
 
-        LayoutParams searchLp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f);
-        searchLp.setMargins(dp(10), 0, dp(10), 0);
-        searchRow.addView(searchContainer, searchLp);
-
-        // 快捷选项按钮 (⋮ 菜单)
-        TextView btnMenu = new TextView(getContext());
-        btnMenu.setText("⚙️");
-        btnMenu.setTextSize(18);
-        btnMenu.setGravity(Gravity.CENTER);
-        btnMenu.setPadding(dp(10), dp(6), dp(10), dp(6));
-        GradientDrawable menuBg = new GradientDrawable();
-        menuBg.setColor(Color.argb(90, 255, 255, 255));
-        menuBg.setCornerRadius(dp(16));
-        btnMenu.setBackground(menuBg);
-        btnMenu.setOnClickListener(v -> showQuickMenu());
-        searchRow.addView(btnMenu, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-
-        header.addView(searchRow, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-        // 第 2 行：应用数量与快捷标签
         LinearLayout subRow = new LinearLayout(getContext());
-        subRow.setOrientation(HORIZONTAL);
         subRow.setGravity(Gravity.CENTER_VERTICAL);
-        subRow.setPadding(dp(4), dp(10), dp(4), 0);
-
+        subRow.setPadding(dp(12), 0, dp(4), 0);
         countView = new TextView(getContext());
-        countView.setText("正在扫描应用...");
-        countView.setTextColor(Color.argb(170, 190, 205, 230));
-        countView.setTextSize(12);
-        subRow.addView(countView, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f));
-
-        // 快捷“设为默认桌面”微胶囊
-        TextView chipDefault = new TextView(getContext());
-        chipDefault.setText("⭐ 设为默认桌面");
-        chipDefault.setTextColor(Color.parseColor("#FFCC44"));
-        chipDefault.setTextSize(11);
-        chipDefault.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        chipDefault.setPadding(dp(10), dp(4), dp(10), dp(4));
-        GradientDrawable chipBg = new GradientDrawable();
-        chipBg.setColor(Color.argb(50, 255, 204, 68));
-        chipBg.setStroke(dp(1), Color.argb(120, 255, 204, 68));
-        chipBg.setCornerRadius(dp(12));
-        chipDefault.setBackground(chipBg);
-        chipDefault.setOnClickListener(v -> {
+        countView.setText("正在读取应用…");
+        countView.setTextColor(DrawerUi.DIM);
+        countView.setTextSize(13);
+        subRow.addView(countView, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        TextView home = new TextView(getContext());
+        home.setText("默认桌面");
+        home.setTextSize(13);
+        home.setTextColor(DrawerUi.MINT);
+        home.setGravity(Gravity.CENTER);
+        home.setMinHeight(dp(48));
+        home.setPadding(dp(8), 0, dp(8), 0);
+        home.setBackground(DrawerUi.feedback(Color.TRANSPARENT, dp(14)));
+        home.setOnClickListener(v -> {
+            hideKeyboard();
             if (actionListener != null) actionListener.onSetDefaultLauncher();
         });
-        subRow.addView(chipDefault, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-
-        header.addView(subRow, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        subRow.addView(home);
+        headerContainer.addView(subRow);
+        addView(headerContainer, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         searchEdit.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
@@ -265,7 +234,7 @@ public class AppDrawerView extends LinearLayout {
 
         recyclerView = new RecyclerView(getContext());
         recyclerView.setClipToPadding(false);
-        recyclerView.setPadding(dp(12), dp(12), dp(12), dp(36));
+        recyclerView.setPadding(dp(10), 0, dp(10), dp(36));
         int initialSpan = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE ? 6 : 4;
         gridLayoutManager = new GridLayoutManager(getContext(), initialSpan);
         recyclerView.setLayoutManager(gridLayoutManager);
@@ -276,13 +245,14 @@ public class AppDrawerView extends LinearLayout {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         loadingBar = new ProgressBar(getContext());
+        loadingBar.setIndeterminateTintList(ColorStateList.valueOf(DrawerUi.MINT));
         FrameLayout.LayoutParams pbLp = new FrameLayout.LayoutParams(
                 dp(48), dp(48), Gravity.CENTER);
         contentContainer.addView(loadingBar, pbLp);
 
         emptyView = new TextView(getContext());
         emptyView.setText("未找到匹配的应用");
-        emptyView.setTextColor(Color.argb(160, 255, 255, 255));
+        emptyView.setTextColor(DrawerUi.DIM);
         emptyView.setTextSize(15);
         emptyView.setGravity(Gravity.CENTER);
         emptyView.setVisibility(GONE);
@@ -292,50 +262,149 @@ public class AppDrawerView extends LinearLayout {
         addView(contentContainer, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1.0f));
     }
 
+    // ViewPager 的相邻页面可能仍然附着，单靠 onDetached 无法释放可见行。
+    public void setPageActive(boolean active) {
+        if (pageActive == active) return;
+        pageActive = active;
+        if (active && isAttachedToWindow()) loadInstalledApps();
+        else releaseDrawer();
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (pageActive) loadInstalledApps();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        releaseDrawer();
+        super.onDetachedFromWindow();
+    }
+
+    private void releaseDrawer() {
+        generation++;
+        if (executor != null) executor.shutdownNow();
+        executor = null;
+        mainHandler.removeCallbacksAndMessages(null);
+        recyclerView.setAdapter(null);
+        icons.evictAll();
+        allApps.clear();
+        filteredApps.clear();
+        loadingBar.setVisibility(GONE);
+        emptyView.setVisibility(GONE);
+    }
+
     public void loadInstalledApps() {
+        if (!pageActive || !isAttachedToWindow()) return;
+        releaseDrawer();
+        int token = generation;
+        executor = Executors.newSingleThreadExecutor(r -> new Thread(r, "ClockApps"));
+        recyclerView.setAdapter(adapter);
+        countView.setText("正在读取应用…");
         loadingBar.setVisibility(VISIBLE);
+        PackageManager pm = getContext().getApplicationContext().getPackageManager();
+        String myPkg = getContext().getPackageName();
         executor.execute(() -> {
-            PackageManager pm = getContext().getPackageManager();
-            Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
-            mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
-
-            List<ResolveInfo> resolveInfos = pm.queryIntentActivities(mainIntent, 0);
-            List<AppItem> list = new ArrayList<>();
-            String myPkg = getContext().getPackageName();
-
-            for (ResolveInfo ri : resolveInfos) {
-                if (ri.activityInfo == null) continue;
-                String pkg = ri.activityInfo.packageName;
-                if (pkg.equals(myPkg)) continue; // 过滤自身桌面入口，避免递归套娃
-
-                AppItem item = new AppItem();
-                item.packageName = pkg;
-                item.activityName = ri.activityInfo.name;
-                CharSequence labelCs = ri.loadLabel(pm);
-                item.label = (labelCs != null && labelCs.length() > 0) ? labelCs.toString() : pkg;
-                try {
-                    item.icon = ri.loadIcon(pm);
-                } catch (Exception e) {
-                    item.icon = pm.getDefaultActivityIcon();
-                }
-                item.launchIntent = pm.getLaunchIntentForPackage(pkg);
-                if (item.launchIntent != null) {
-                    item.launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                }
-                item.isSystemApp = (ri.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-                item.searchKey = item.label.toLowerCase(Locale.getDefault()) + " " + pkg.toLowerCase(Locale.getDefault());
-                list.add(item);
+            try {
+                List<AppItem> list = queryApps(pm, myPkg);
+                mainHandler.post(() -> {
+                    if (generation != token) return;
+                    allApps.addAll(list);
+                    emptyView.setText("未找到匹配的应用");
+                    filterApps(searchEdit.getText().toString().trim());
+                    loadingBar.setVisibility(GONE);
+                });
+            } catch (RuntimeException error) {
+                Log.w("ClockApps", "读取应用列表失败", error);
+                mainHandler.post(() -> {
+                    if (generation != token) return;
+                    loadingBar.setVisibility(GONE);
+                    countView.setText("读取失败");
+                    emptyView.setText("请在快捷菜单中刷新应用列表");
+                    emptyView.setVisibility(VISIBLE);
+                });
             }
+        });
+    }
 
-            // 中文汉字拼音排序
-            Collator collator = Collator.getInstance(Locale.CHINA);
-            Collections.sort(list, (a, b) -> collator.compare(a.label, b.label));
+    private static List<AppItem> queryApps(PackageManager pm, String myPkg) {
+        Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+        mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
 
+        List<ResolveInfo> resolveInfos = pm.queryIntentActivities(mainIntent, 0);
+        List<AppItem> list = new ArrayList<>();
+
+        for (ResolveInfo ri : resolveInfos) {
+            if (Thread.currentThread().isInterrupted()) break;
+            if (ri.activityInfo == null) continue;
+            String pkg = ri.activityInfo.packageName;
+            if (pkg.equals(myPkg)) continue; // 过滤自身桌面入口，避免递归套娃
+
+            AppItem item = new AppItem();
+            item.packageName = pkg;
+            item.activityName = ri.activityInfo.name;
+            CharSequence labelCs = ri.loadLabel(pm);
+            item.label = (labelCs != null && labelCs.length() > 0) ? labelCs.toString() : pkg;
+            item.component = new ComponentName(pkg, item.activityName);
+            item.launchIntent = Intent.makeMainActivity(item.component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            item.isSystemApp = (ri.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+            item.searchKey = item.label.toLowerCase(Locale.getDefault()) + " " + pkg.toLowerCase(Locale.getDefault());
+            list.add(item);
+        }
+
+        // 中文汉字拼音排序
+        Collator collator = Collator.getInstance(Locale.CHINA);
+        Collections.sort(list, (a, b) -> collator.compare(a.label, b.label));
+
+        return list;
+    }
+
+    private static Bitmap renderIcon(PackageManager pm, ComponentName component, int size) {
+        Drawable icon;
+        try {
+            icon = pm.getActivityIcon(component);
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            icon = pm.getDefaultActivityIcon();
+        }
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        int w = Math.max(1, icon.getIntrinsicWidth());
+        int h = Math.max(1, icon.getIntrinsicHeight());
+        float scale = size / (float) Math.max(w, h);
+        int x = (size - Math.round(w * scale)) / 2;
+        int y = (size - Math.round(h * scale)) / 2;
+        icon.setBounds(x, y, size - x, size - y);
+        icon.draw(new Canvas(bitmap));
+        return bitmap;
+    }
+
+    private void bindIcon(AppViewHolder holder, AppItem app) {
+        holder.cancelIcon();
+        holder.bound = app;
+        Bitmap cached = icons.get(app.component);
+        if (cached != null) {
+            holder.iconView.setImageBitmap(cached);
+            return;
+        }
+        if (executor == null) return;
+        int token = generation;
+        int size = dp(50);
+        PackageManager pm = getContext().getApplicationContext().getPackageManager();
+        holder.job = executor.submit(() -> {
+            Bitmap bitmap;
+            try {
+                bitmap = renderIcon(pm, app.component, size);
+            } catch (RuntimeException e) {
+                Log.w("ClockApps", "图标不可用: " + app.packageName, e);
+                mainHandler.post(() -> {
+                    if (generation == token && holder.bound == app) {
+                        holder.iconView.setImageResource(android.R.drawable.sym_def_app_icon);
+                    }
+                });
+                return;
+            }
             mainHandler.post(() -> {
-                allApps.clear();
-                allApps.addAll(list);
-                filterApps(searchEdit != null ? searchEdit.getText().toString().trim() : "");
-                loadingBar.setVisibility(GONE);
+                if (generation != token || holder.bound != app) return;
+                icons.put(app.component, bitmap);
+                holder.iconView.setImageBitmap(bitmap);
             });
         });
     }
@@ -344,7 +413,7 @@ public class AppDrawerView extends LinearLayout {
         filteredApps.clear();
         if (TextUtils.isEmpty(query)) {
             filteredApps.addAll(allApps);
-            countView.setText(String.format(Locale.getDefault(), "共 %d 款应用", allApps.size()));
+            countView.setText(String.format(Locale.getDefault(), "全部应用 · %d", allApps.size()));
         } else {
             String lower = query.toLowerCase(Locale.getDefault());
             for (AppItem app : allApps) {
@@ -352,7 +421,7 @@ public class AppDrawerView extends LinearLayout {
                     filteredApps.add(app);
                 }
             }
-            countView.setText(String.format(Locale.getDefault(), "已筛选出 %d 款应用 (总共 %d 款)", filteredApps.size(), allApps.size()));
+            countView.setText(String.format(Locale.getDefault(), "搜索结果 · %d / %d", filteredApps.size(), allApps.size()));
         }
         emptyView.setVisibility(filteredApps.isEmpty() ? VISIBLE : GONE);
         adapter.notifyDataSetChanged();
@@ -367,14 +436,14 @@ public class AppDrawerView extends LinearLayout {
 
     private void showQuickMenu() {
         String[] options = new String[]{
-                "⭐ 设为系统默认桌面",
-                "⚙️ 待机时钟外观与组件设置",
-                "📱 打开系统设置",
-                "🔄 刷新应用列表"
+                "默认桌面",
+                "桌面设置",
+                "系统设置",
+                "刷新应用列表"
         };
-        new AlertDialog.Builder(getContext())
-                .setTitle("桌面快捷选项")
-                .setItems(options, (dialog, which) -> {
+        AlertDialog dialog = DrawerUi.dialog(getContext())
+                .setTitle("快捷菜单")
+                .setItems(options, (d, which) -> {
                     switch (which) {
                         case 0:
                             if (actionListener != null) actionListener.onSetDefaultLauncher();
@@ -392,20 +461,22 @@ public class AppDrawerView extends LinearLayout {
                     }
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        DrawerUi.show(dialog, DrawerUi.PANEL);
     }
 
-    private void showAppDetailDialog(AppItem item) {
+    private void showAppDetailDialog(AppItem item, Drawable icon) {
         String[] actions = new String[]{
-                "🚀 打开应用",
-                "ℹ️ 系统应用信息",
-                "🗑️ 卸载此应用",
-                "📋 复制应用包名"
+                "打开",
+                "应用信息",
+                "卸载",
+                "复制包名"
         };
 
-        AlertDialog dialog = new AlertDialog.Builder(getContext())
+        AlertDialog dialog = DrawerUi.dialog(getContext())
                 .setTitle(item.label)
-                .setIcon(item.icon)
+                .setIcon(icon == null || icon.getConstantState() == null ? null
+                        : icon.getConstantState().newDrawable(getResources()))
                 .setItems(actions, (d, which) -> {
                     switch (which) {
                         case 0:
@@ -424,7 +495,7 @@ public class AppDrawerView extends LinearLayout {
                 })
                 .setNegativeButton("取消", null)
                 .create();
-        dialog.show();
+        DrawerUi.show(dialog, DrawerUi.PANEL);
     }
 
     private void launchApp(AppItem item) {
@@ -491,7 +562,7 @@ public class AppDrawerView extends LinearLayout {
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w > 0 && gridLayoutManager != null) {
-            int span = Math.max(4, w / dp(82));
+            int span = Math.max(1, (w - dp(20)) / dp(78));
             gridLayoutManager.setSpanCount(span);
         }
     }
@@ -508,23 +579,23 @@ public class AppDrawerView extends LinearLayout {
             LinearLayout itemLayout = new LinearLayout(getContext());
             itemLayout.setOrientation(VERTICAL);
             itemLayout.setGravity(Gravity.CENTER_HORIZONTAL);
-            itemLayout.setPadding(dp(6), dp(10), dp(6), dp(10));
+            itemLayout.setPadding(dp(3), dp(10), dp(3), dp(12));
 
             // 点击水波纹反馈
-            GradientDrawable ripple = new GradientDrawable();
-            ripple.setColor(Color.TRANSPARENT);
-            ripple.setCornerRadius(dp(14));
-            itemLayout.setBackground(ripple);
+            itemLayout.setBackground(DrawerUi.feedback(Color.TRANSPARENT, dp(14)));
+            itemLayout.setFocusable(true);
+            itemLayout.setLayoutParams(new RecyclerView.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
             ImageView iconView = new ImageView(getContext());
             iconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            LayoutParams iconLp = new LayoutParams(dp(54), dp(54));
+            LayoutParams iconLp = new LayoutParams(dp(50), dp(50));
             iconLp.bottomMargin = dp(6);
             itemLayout.addView(iconView, iconLp);
 
             TextView labelView = new TextView(getContext());
             labelView.setGravity(Gravity.CENTER);
-            labelView.setTextColor(Color.argb(235, 240, 245, 255));
+            labelView.setTextColor(DrawerUi.TEXT);
             labelView.setTextSize(12);
             labelView.setSingleLine(true);
             labelView.setEllipsize(TextUtils.TruncateAt.END);
@@ -538,7 +609,7 @@ public class AppDrawerView extends LinearLayout {
         public void onBindViewHolder(@NonNull AppViewHolder holder, int position) {
             AppItem app = filteredApps.get(position);
             holder.labelView.setText(app.label);
-            holder.iconView.setImageDrawable(app.icon);
+            bindIcon(holder, app);
 
             holder.itemView.setOnClickListener(v -> {
                 hideKeyboard();
@@ -547,9 +618,16 @@ public class AppDrawerView extends LinearLayout {
 
             holder.itemView.setOnLongClickListener(v -> {
                 hideKeyboard();
-                showAppDetailDialog(app);
+                showAppDetailDialog(app, holder.iconView.getDrawable());
                 return true;
             });
+        }
+
+        @Override
+        public void onViewRecycled(@NonNull AppViewHolder holder) {
+            holder.cancelIcon();
+            holder.itemView.setOnClickListener(null);
+            holder.itemView.setOnLongClickListener(null);
         }
 
         @Override
@@ -561,6 +639,15 @@ public class AppDrawerView extends LinearLayout {
     private static class AppViewHolder extends RecyclerView.ViewHolder {
         ImageView iconView;
         TextView labelView;
+        AppItem bound;
+        Future<?> job;
+
+        void cancelIcon() {
+            if (job != null) job.cancel(false);
+            job = null;
+            bound = null;
+            iconView.setImageDrawable(null);
+        }
 
         public AppViewHolder(@NonNull View itemView, ImageView iconView, TextView labelView) {
             super(itemView);

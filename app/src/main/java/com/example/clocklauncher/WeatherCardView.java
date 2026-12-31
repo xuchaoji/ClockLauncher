@@ -4,7 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.RectF;
+import android.graphics.Path;
 import android.util.AttributeSet;
 import android.view.View;
 
@@ -13,7 +13,6 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * 紧凑型结构化天气卡片（不占多余高度）：
@@ -26,7 +25,9 @@ public class WeatherCardView extends View {
     public static final int MODE_HOURLY = 1;  // 逐小时走势卡片
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF rectF = new RectF();
+    private final Path symbol = new Path();
+    private static final int MINT = 0xFF7BE1C3;
+    private static final int SECONDARY = 0xFF9AAEBD;
 
     private int cardMode = MODE_DAILY;
     private int panelAlphaPercent = 100;
@@ -35,9 +36,9 @@ public class WeatherCardView extends View {
     private float textScale = 1.0f;
 
     private String cityName = "北京";
-    private String currentSummary = "天气加载中...";
-    private String rawJsonData;
-    private boolean isOffline = false;
+    private String currentSummary = "";
+    private String details = "";
+    private boolean isOffline;
 
     // 解析后的每日数据
     private final List<DailyItem> dailyItems = new ArrayList<>();
@@ -48,7 +49,7 @@ public class WeatherCardView extends View {
         public String dateStr;    // "10/1"
         public String sublabel;   // "昨", "今", "明"
         public String weatherDesc;// "晴"
-        public String icon;       // "☀️"
+        public int code;
         public int maxTemp;       // 23
         public int minTemp;       // 11
         public boolean isToday;
@@ -58,7 +59,7 @@ public class WeatherCardView extends View {
         public String timeStr;    // "12:00"
         public String sublabel;   // "前", "现", "+1h"
         public String weatherDesc;// "多云"
-        public String icon;       // "⛅"
+        public int code;
         public int temp;          // 20
         public boolean isNow;
     }
@@ -136,7 +137,6 @@ public class WeatherCardView extends View {
      * 更新天气数据并解析成卡片表格数据
      */
     public void updateWeatherData(String jsonStr, boolean offline) {
-        this.rawJsonData = jsonStr;
         this.isOffline = offline;
         parseJson(jsonStr);
         invalidate();
@@ -145,8 +145,8 @@ public class WeatherCardView extends View {
     private void parseJson(String jsonStr) {
         dailyItems.clear();
         hourlyItems.clear();
+        currentSummary = details = "";
         if (jsonStr == null || jsonStr.trim().isEmpty()) {
-            currentSummary = cityName + " · 等待拉取天气";
             return;
         }
 
@@ -163,12 +163,8 @@ public class WeatherCardView extends View {
                 int hum = current.optInt("relative_humidity_2m", 0);
                 int code = current.optInt("weather_code", 0);
 
-                currentSummary = String.format(Locale.getDefault(),
-                        "📍 %s · %s %.0f℃ %s · 体感 %.0f℃ · 湿度 %d%%",
-                        cityName, WeatherManager.getWeatherIcon(code), temp,
-                        WeatherManager.getWeatherDesc(code), appTemp, hum);
-            } else {
-                currentSummary = "📍 " + cityName + " · 天气概况";
+                currentSummary = WeatherManager.getWeatherDesc(code) + "  " + Math.round(temp) + "°";
+                details = "体感 " + Math.round(appTemp) + "°   湿度 " + hum + "%";
             }
 
             // 2. 三日表格数据解析 (昨、今、明)
@@ -188,7 +184,7 @@ public class WeatherCardView extends View {
                     item.isToday = (i == 1);
                     int code = (codeArr != null) ? codeArr.optInt(i, 0) : 0;
                     item.weatherDesc = WeatherManager.getWeatherDesc(code);
-                    item.icon = WeatherManager.getWeatherIcon(code);
+                    item.code = code;
                     item.maxTemp = (maxArr != null) ? (int) Math.round(maxArr.optDouble(i, 0)) : 0;
                     item.minTemp = (minArr != null) ? (int) Math.round(minArr.optDouble(i, 0)) : 0;
                     dailyItems.add(item);
@@ -226,7 +222,7 @@ public class WeatherCardView extends View {
                             item.isNow = (offsets[o] == 0);
                             int c = (hCode != null) ? hCode.optInt(idx, 0) : 0;
                             item.weatherDesc = WeatherManager.getWeatherDesc(c);
-                            item.icon = WeatherManager.getWeatherIcon(c);
+                            item.code = c;
                             item.temp = (int) Math.round(hTemp.optDouble(idx, 0));
                             hourlyItems.add(item);
                         }
@@ -235,7 +231,7 @@ public class WeatherCardView extends View {
             }
 
         } catch (Exception e) {
-            currentSummary = cityName + " · 数据解析异常 (点击刷新)";
+            isOffline = true;
         }
     }
 
@@ -280,247 +276,137 @@ public class WeatherCardView extends View {
         if (w <= 0 || h <= 0) return;
 
         float density = getResources().getDisplayMetrics().density;
-        float cornerRadius = 11 * density;
-
-        // 1. 卡片外框与半透明背景
-        int alpha255 = Math.round(255 * (panelAlphaPercent / 100f));
-        rectF.set(0, 0, w, h);
+        float u = Math.min(density, Math.min(w / 245f, h / 90f));
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.argb(Math.round(alpha255 * 0.88f), 15, 20, 32));
-        canvas.drawRoundRect(rectF, cornerRadius, cornerRadius, paint);
-
-        // 卡片边框
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.1f * density);
-        paint.setColor(Color.argb(Math.round(alpha255 * 0.22f), 255, 255, 255));
-        canvas.drawRoundRect(rectF, cornerRadius, cornerRadius, paint);
-
-        // 2. 紧凑顶部栏 (Header ~25dp)
-        float headerH = 25 * density;
-        drawHeader(canvas, w, headerH, density, alpha255);
-
-        // 顶部栏与表格之间的水平分割线
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(0.9f * density);
-        paint.setColor(Color.argb(Math.round(alpha255 * 0.18f), 255, 255, 255));
-        canvas.drawLine(6 * density, headerH, w - 6 * density, headerH, paint);
-
-        // 3. 表格区域（纯数据列，无第一列文字）
-        float tableTop = headerH + 2 * density;
-        float tableBottom = h - 4 * density;
-        float tableLeft = 6 * density;
-        float tableRight = w - 6 * density;
-
-        if (cardMode == MODE_DAILY) {
-            drawDailyTable(canvas, tableLeft, tableTop, tableRight, tableBottom, density, alpha255);
-        } else {
-            drawHourlyTable(canvas, tableLeft, tableTop, tableRight, tableBottom, density, alpha255);
-        }
-    }
-
-    private void drawHeader(Canvas canvas, int w, float headerH, float density, int alpha255) {
-        paint.setStyle(Paint.Style.FILL);
-        paint.setFakeBoldText(true);
-        paint.setTextSize(11.5f * density * textScale);
-        paint.setColor(Color.argb(alpha255, 240, 245, 255));
-
-        // 左侧实时概况文本
-        Paint.FontMetrics fm = paint.getFontMetrics();
-        float textY = (headerH - (fm.bottom + fm.top)) / 2f;
-        canvas.drawText(currentSummary, 9 * density, textY, paint);
-
-        // 右侧模式指示器胶囊
-        String badgeText = (cardMode == MODE_DAILY) ? "📅 三日" : "⏱️ 逐小时";
-        paint.setTextSize(10f * density * textScale);
-        float badgeTextW = paint.measureText(badgeText);
-        float badgePadH = 6 * density;
-        float badgeW = badgeTextW + badgePadH * 2;
-        float badgeH = 17 * density;
-        float badgeRight = w - 8 * density;
-        float badgeLeft = badgeRight - badgeW;
-        float badgeTop = (headerH - badgeH) / 2f;
-
-        RectF badgeRect = new RectF(badgeLeft, badgeTop, badgeRight, badgeTop + badgeH);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.argb(Math.round(alpha255 * 0.22f), 66, 183, 255));
-        canvas.drawRoundRect(badgeRect, 8 * density, 8 * density, paint);
-
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(0.9f * density);
-        paint.setColor(Color.argb(Math.round(alpha255 * 0.5f), 100, 210, 255));
-        canvas.drawRoundRect(badgeRect, 8 * density, 8 * density, paint);
-
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.argb(alpha255, 215, 240, 255));
-        Paint.FontMetrics bFm = paint.getFontMetrics();
-        float bTextY = badgeTop + (badgeH - (bFm.bottom + bFm.top)) / 2f;
-        canvas.drawText(badgeText, badgeLeft + badgePadH, bTextY, paint);
-    }
-
-    /**
-     * 紧凑三日对比表格（无首列，单行温度）：
-     * 3 列：[10/1 昨]  [10/2 今(高亮)]  [10/3 明]
-     * 行1: 日期与副标 (10/2 今)
-     * 行2: 天气图标与简述 (⛅ 多云)
-     * 行3: 单行温度 (11~21°)
-     */
-    private void drawDailyTable(Canvas canvas, float left, float top, float right, float bottom, float density, int alpha255) {
-        float tableW = right - left;
-        float tableH = bottom - top;
-        int count = Math.min(3, dailyItems.size());
-        if (count == 0) return;
-
-        float colW = tableW / 3f;
-        float rowH = tableH / 3f;
-        float r0Bottom = top + rowH;
-        float r1Bottom = r0Bottom + rowH;
-
-        // 1. 高亮“今天”所在的列 (index 1)
-        if (dailyItems.size() >= 2) {
-            float todayLeft = left + 1 * colW;
-            float todayRight = todayLeft + colW;
-            rectF.set(todayLeft, top, todayRight, bottom);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.argb(Math.round(alpha255 * 0.16f), 66, 183, 255));
-            canvas.drawRoundRect(rectF, 5 * density, 5 * density, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f * density);
-            paint.setColor(Color.argb(Math.round(alpha255 * 0.40f), 100, 210, 255));
-            canvas.drawRoundRect(rectF, 5 * density, 5 * density, paint);
+        paint.setColor(0xFF10171D);
+        paint.setAlpha(Math.round(255f * panelAlphaPercent / 100f));
+        canvas.drawRoundRect(0, 0, w, h, 18 * density, 18 * density, paint);
+        boolean daily = cardMode == MODE_DAILY;
+        int count = daily ? dailyItems.size() : hourlyItems.size();
+        if (count == 0 && currentSummary.isEmpty()) {
+            drawIcon(canvas, 3, w / 2f, h * .33f, 27 * u, MINT);
+            label(canvas, cityName + (isOffline ? "  ·  天气暂不可用" : "  ·  正在更新天气"),
+                    w / 2f, h * .68f, w * .86f, 12 * u, SECONDARY, Paint.Align.CENTER);
+            return;
         }
 
-        // 2. 内部水平分割线 (细线)
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(0.8f * density);
-        paint.setColor(Color.argb(Math.round(alpha255 * 0.14f), 255, 255, 255));
-        canvas.drawLine(left, r0Bottom, right, r0Bottom, paint);
-        canvas.drawLine(left, r1Bottom, right, r1Bottom, paint);
-
-        // 3. 列间垂直分隔线
-        for (int i = 1; i < 3; i++) {
-            float x = left + i * colW;
-            canvas.drawLine(x, top, x, bottom, paint);
+        float inset = 14 * u;
+        float mid = h * .18f;
+        float available = w - 2 * inset;
+        label(canvas, cityName + "   " + currentSummary, inset, mid, available * .55f,
+                13 * u, customTextColor, Paint.Align.LEFT);
+        label(canvas, details, w - inset, mid, available * .42f, 10.5f * u, SECONDARY, Paint.Align.RIGHT);
+        if (count == 0) {
+            label(canvas, "暂无预报", w / 2f, h * .64f, available, 12 * u, SECONDARY, Paint.Align.CENTER);
+            return;
         }
-
-        // 4. 绘制各日数据（纯单行）
-        paint.setStyle(Paint.Style.FILL);
+        float col = (w - 14 * u) / count;
         for (int i = 0; i < count; i++) {
-            DailyItem item = dailyItems.get(i);
-            float cx = left + i * colW + colW / 2f;
-
-            // 行 1: 日期 + 昨/今/明 (单行: 10/2 今)
-            float cy0 = top + rowH / 2f;
-            paint.setTextSize(11.5f * density * textScale);
-            paint.setFakeBoldText(true);
-            paint.setColor(item.isToday ? Color.argb(alpha255, 120, 220, 255) : Color.argb(alpha255, 235, 240, 255));
-            String dateLabel = item.dateStr + " " + item.sublabel;
-            drawTextCenteredAt(canvas, dateLabel, cx, cy0);
-
-            // 行 2: 天气图标 + 状况 (单行: ⛅ 晴间多云)
-            float cy1 = r0Bottom + rowH / 2f;
-            paint.setTextSize(11f * density * textScale);
-            paint.setFakeBoldText(false);
-            paint.setColor(Color.argb(alpha255, 245, 245, 255));
-            String weatherLabel = item.icon + " " + item.weatherDesc;
-            drawTextCenteredAt(canvas, weatherLabel, cx, cy1);
-
-            // 行 3: 单行温度 (单行: 11~23°)
-            float cy2 = r1Bottom + rowH / 2f;
-            paint.setTextSize(12f * density * textScale);
-            paint.setFakeBoldText(true);
-            paint.setColor(item.isToday ? Color.argb(alpha255, 255, 215, 100) : Color.argb(alpha255, 255, 190, 110));
-            String tempLabel = item.minTemp + "~" + item.maxTemp + "°";
-            drawTextCenteredAt(canvas, tempLabel, cx, cy2);
-        }
-    }
-
-    /**
-     * 紧凑逐小时走势表格（无首列，单行温度）：
-     * 5 列：[12:00 前]  [13:00 现(高亮)]  [14:00]  [15:00]  [16:00]
-     * 行1: 时间
-     * 行2: 天气
-     * 行3: 单行温度
-     */
-    private void drawHourlyTable(Canvas canvas, float left, float top, float right, float bottom, float density, int alpha255) {
-        float tableW = right - left;
-        float tableH = bottom - top;
-        int count = Math.min(5, hourlyItems.size());
-        if (count == 0) return;
-
-        float colW = tableW / 5f;
-        float rowH = tableH / 3f;
-        float r0Bottom = top + rowH;
-        float r1Bottom = r0Bottom + rowH;
-
-        // 1. 高亮“现在”所在的列 (index 1)
-        if (hourlyItems.size() >= 2) {
-            float nowLeft = left + 1 * colW;
-            float nowRight = nowLeft + colW;
-            rectF.set(nowLeft, top, nowRight, bottom);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.argb(Math.round(alpha255 * 0.16f), 66, 183, 255));
-            canvas.drawRoundRect(rectF, 5 * density, 5 * density, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f * density);
-            paint.setColor(Color.argb(Math.round(alpha255 * 0.40f), 100, 210, 255));
-            canvas.drawRoundRect(rectF, 5 * density, 5 * density, paint);
-        }
-
-        // 2. 水平分割线
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(0.8f * density);
-        paint.setColor(Color.argb(Math.round(alpha255 * 0.14f), 255, 255, 255));
-        canvas.drawLine(left, r0Bottom, right, r0Bottom, paint);
-        canvas.drawLine(left, r1Bottom, right, r1Bottom, paint);
-
-        // 3. 列间垂直分隔线
-        for (int i = 1; i < 5; i++) {
-            float x = left + i * colW;
-            canvas.drawLine(x, top, x, bottom, paint);
-        }
-
-        // 4. 绘制逐小时列数据（纯单行）
-        paint.setStyle(Paint.Style.FILL);
-        for (int i = 0; i < count; i++) {
-            HourlyItem item = hourlyItems.get(i);
-            float cx = left + i * colW + colW / 2f;
-
-            // 行 1: 时间 (如 13:00 现 或 12:00 前)
-            float cy0 = top + rowH / 2f;
-            paint.setTextSize(10.5f * density * textScale);
-            paint.setFakeBoldText(true);
-            paint.setColor(item.isNow ? Color.argb(alpha255, 120, 220, 255) : Color.argb(alpha255, 235, 240, 255));
-            String timeText;
-            if (item.isNow) {
-                timeText = item.timeStr + " 现";
-            } else if (i == 0) {
-                timeText = item.timeStr + " 前";
+            float x = 7 * u + (i + .5f) * col;
+            boolean active;
+            int code;
+            String date, desc, temp;
+            if (daily) {
+                DailyItem item = dailyItems.get(i);
+                active = item.isToday;
+                code = item.code;
+                date = item.sublabel + "天  " + item.dateStr;
+                desc = item.weatherDesc;
+                temp = item.minTemp + "° / " + item.maxTemp + "°";
             } else {
-                timeText = item.timeStr;
+                HourlyItem item = hourlyItems.get(i);
+                active = item.isNow;
+                code = item.code;
+                date = active ? "现在" : item.timeStr;
+                desc = item.weatherDesc;
+                temp = item.temp + "°";
             }
-            drawTextCenteredAt(canvas, timeText, cx, cy0);
-
-            // 行 2: 天气图标 + 简短天气 (如 ☀️晴 或 ⛅多云)
-            float cy1 = r0Bottom + rowH / 2f;
-            paint.setTextSize(10.5f * density * textScale);
-            paint.setFakeBoldText(false);
-            paint.setColor(Color.argb(alpha255, 245, 245, 255));
-            drawTextCenteredAt(canvas, item.icon + item.weatherDesc, cx, cy1);
-
-            // 行 3: 单行温度 (如 20°)
-            float cy2 = r1Bottom + rowH / 2f;
-            paint.setTextSize(12f * density * textScale);
-            paint.setFakeBoldText(true);
-            paint.setColor(item.isNow ? Color.argb(alpha255, 255, 215, 100) : Color.argb(alpha255, 120, 220, 255));
-            drawTextCenteredAt(canvas, item.temp + "°", cx, cy2);
+            if (active) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0x147BE1C3);
+                canvas.drawRoundRect(x - col * .49f, h * .33f, x + col * .49f, h * .95f,
+                        11 * u, 11 * u, paint);
+            }
+            int accent = active ? MINT : SECONDARY;
+            label(canvas, date, x, h * .445f, col * .88f, 10.5f * u, accent, Paint.Align.CENTER);
+            float size = 16 * u;
+            float y = h * .64f;
+            if (daily || desc.length() <= 2) {
+                float textW = Math.min(col * .9f - size - 3 * u,
+                        desc.length() * 11 * u * Math.min(1.22f, textScale));
+                float left = x - (size + 3 * u + textW) / 2;
+                drawIcon(canvas, code, left + size / 2, y, size, accent);
+                label(canvas, desc, left + size + 3 * u, y, textW, 11 * u, customTextColor, Paint.Align.LEFT);
+            } else {
+                drawIcon(canvas, code, x, y, size, accent);
+            }
+            label(canvas, temp, x, h * .835f, col * .9f, 12.5f * u,
+                    active ? MINT : customTextColor, Paint.Align.CENTER);
         }
     }
 
-    private void drawTextCenteredAt(Canvas canvas, String text, float centerX, float centerY) {
-        if (text == null || text.isEmpty()) return;
-        Paint.FontMetrics fm = paint.getFontMetrics();
-        float baseline = centerY - (fm.bottom + fm.top) / 2f;
-        float w = paint.measureText(text);
-        canvas.drawText(text, centerX - w / 2f, baseline, paint);
+    private void label(Canvas canvas, String text, float x, float y, float width, float size,
+                       int color, Paint.Align align) {
+        if (text.isEmpty() || width <= 0) return;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setTextAlign(align);
+        paint.setFakeBoldText(customBold && color != SECONDARY);
+        paint.setColor(color);
+        paint.setTextSize(Math.min(size * textScale, getHeight() * .15f));
+        float measured = paint.measureText(text);
+        if (measured > width) paint.setTextSize(paint.getTextSize() * width / measured);
+        canvas.drawText(text, x, y - (paint.ascent() + paint.descent()) / 2, paint);
+    }
+
+    // 图标统一使用 24 × 24 坐标，避免设备字体或彩色表情影响夜间显示。
+    private void drawIcon(Canvas c, int code, float x, float y, float size, int color) {
+        c.save();
+        c.translate(x - size / 2, y - size / 2);
+        c.scale(size / 24, size / 24);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setStrokeWidth(1.85f);
+        paint.setColor(color);
+        if (code == 0) {
+            c.drawCircle(12, 12, 5, paint);
+            for (int i = 0; i < 8; i++) {
+                c.drawLine(12, 1, 12, 3.5f, paint);
+                c.rotate(45, 12, 12);
+            }
+        } else if (code == 45 || code == 48) {
+            c.drawLine(3, 6, 17, 6, paint);
+            c.drawLine(7, 12, 21, 12, paint);
+            c.drawLine(3, 18, 17, 18, paint);
+        } else {
+            if (code == 1 || code == 2) {
+                c.drawArc(3, 4, 12, 13, 150, 185, false, paint);
+                c.drawLine(7, 1, 7, 2, paint);
+                c.drawLine(1, 3, 2, 4, paint);
+            }
+            if (code < 45) c.translate(0, code < 3 ? 5 : 3);
+            symbol.rewind();
+            symbol.moveTo(6, 15);
+            symbol.cubicTo(0, 15, 0, 7, 6, 7);
+            symbol.cubicTo(8, 0, 18, 1, 18, 8);
+            symbol.cubicTo(23.5f, 8, 23.5f, 15, 18, 15);
+            symbol.close();
+            c.drawPath(symbol, paint);
+            if (code >= 95) {
+                symbol.rewind();
+                symbol.moveTo(12, 16);
+                symbol.lineTo(10, 19);
+                symbol.lineTo(14, 19);
+                symbol.lineTo(12, 22);
+                c.drawPath(symbol, paint);
+            } else if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+                c.drawPoint(7, 19, paint);
+                c.drawPoint(12, 22, paint);
+                c.drawPoint(17, 19, paint);
+            } else if (code >= 51) {
+                for (int i = 7; i <= 17; i += 5) c.drawLine(i, 18, i - 1, 21, paint);
+            }
+        }
+        c.restore();
     }
 }

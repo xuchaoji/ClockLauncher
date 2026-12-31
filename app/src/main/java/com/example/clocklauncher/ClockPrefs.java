@@ -34,7 +34,7 @@ public final class ClockPrefs {
 
     public static final String DEFAULT_DESKTOP_TEXT_COLOR = "#FFFFFF";
     public static final String DEFAULT_DESKTOP_SHADOW_COLOR = "#FF000000";
-    public static final int DEFAULT_DESKTOP_TEXT_SIZE = 76;
+    public static final int DEFAULT_DESKTOP_TEXT_SIZE = 126;
     public static final String DEFAULT_DESKTOP_FORMAT = "HH:mm:ss";
 
     private ClockPrefs() { }
