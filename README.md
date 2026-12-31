@@ -8,6 +8,14 @@
 
 ## 功能一览
 
+### 自定义看板与 ClockLauncher Studio
+
+长按时钟空白处 → **看板中心** → 选择「系统概览」或「在手机上编辑」。确认应用后，新增页面位于系统仪表盘右侧，不替换原时钟。无需账号、服务器或外部 API。
+
+- [离线编辑器](studio/index.html)：下载仓库后在浏览器打开，拖动组件、调整大小、切换横竖预览并导出 JSON。网页预览为模拟值。
+- [模板目录](templates/catalog.json) · [配置规范](schema/dashboard-v1.schema.json) · [接入、订阅和局域网配对指南](docs/boards.md)
+- 上传模板前运行 `python3 tools/validate.py`（需 `jsonschema`）。只提交不含私人数据的示例，公开模板不会自动联网。
+
 ### 待机桌面时钟（默认页，真全屏）
 
 | 组件 | 说明 |

@@ -47,6 +47,31 @@ public class LauncherActivity extends AppCompatActivity {
     private StandbyClockView standbyClockView;
     private AppDrawerView appDrawerView;
     private SystemDashboardView dashboard;
+    private final java.util.List<BoardPage> boards = new java.util.ArrayList<>();
+    private String boardJson = "";
+    private void loadBoards() {
+        String raw = BoardActivity.store(this).getString("current", "");
+        if (raw.equals(boardJson)) return;
+        for (BoardPage board : boards) board.setActive(false);
+        boards.clear();
+        boardJson = raw;
+        if (!raw.isEmpty()) {
+            try {
+                BoardSpec spec = new BoardSpec(raw);
+                BoardPage.SourceCache cache = new BoardPage.SourceCache();
+                for (int i = 0; i < spec.pages.length(); i++) {
+                    int target = i + 1 == spec.pages.length() ? PAGE_CLOCK : i + 4;
+                    boards.add(new BoardPage(this, spec, i, () -> viewPager.setCurrentItem(PAGE_CLOCK, true),
+                            () -> viewPager.setCurrentItem(target, true), cache));
+                }
+            } catch (Exception invalid) {
+                boards.clear();
+                Toast.makeText(this, "看板不可用，已保留基础桌面", Toast.LENGTH_SHORT).show();
+            }
+        }
+        viewPager.setAdapter(new LauncherPagerAdapter());
+        viewPager.setCurrentItem(PAGE_CLOCK, false);
+    }
     private boolean foreground;
     private boolean screenOn;
     private boolean sampling;
@@ -60,7 +85,11 @@ public class LauncherActivity extends AppCompatActivity {
 
     private final Runnable advancePage = () -> {
         if (!sampling || !hasWindowFocus() || touching || viewPager.getScrollState() != ViewPager2.SCROLL_STATE_IDLE) return;
-        if (viewPager.getCurrentItem() == PAGE_SYSTEM) viewPager.setCurrentItem(PAGE_CLOCK, true);
+        if (viewPager.getCurrentItem() >= PAGE_SYSTEM) {
+            int next = viewPager.getCurrentItem() + 1;
+            boolean cycle = this.prefs.getBoolean(DesktopConfig.KEY_CYCLE, false) && !standbyClockView.isNight();
+            viewPager.setCurrentItem(cycle && next < 3 + boards.size() ? next : PAGE_CLOCK, true);
+        }
         else if (viewPager.getCurrentItem() == PAGE_CLOCK && !standbyClockView.isNight()) {
             viewPager.setCurrentItem(PAGE_SYSTEM, true);
         }
@@ -70,7 +99,7 @@ public class LauncherActivity extends AppCompatActivity {
         viewPager.removeCallbacks(advancePage);
         if (!sampling || !hasWindowFocus() || touching || viewPager.getCurrentItem() == PAGE_DRAWER) return;
         boolean cycle = prefs.getBoolean(DesktopConfig.KEY_CYCLE, false);
-        if (cycle || (viewPager.getCurrentItem() == PAGE_SYSTEM && prefs.getBoolean(DesktopConfig.KEY_RETURN, false))) {
+        if (cycle || (viewPager.getCurrentItem() >= PAGE_SYSTEM && prefs.getBoolean(DesktopConfig.KEY_RETURN, false))) {
             viewPager.postDelayed(advancePage, 60_000L);
         }
     }
@@ -82,16 +111,26 @@ public class LauncherActivity extends AppCompatActivity {
         return super.dispatchTouchEvent(event);
     }
 
+    private final Runnable subscriptionCheck = new Runnable() {
+        @Override public void run() {
+            if (!sampling) return;
+            BoardActivity.checkSubscription(LauncherActivity.this);
+            viewPager.postDelayed(this, 3600000L);
+        }
+    };
     private void syncPages() {
         boolean active = foreground && screenOn;
         int page = viewPager.getCurrentItem();
         if (active != sampling) {
             sampling = active;
+            viewPager.removeCallbacks(subscriptionCheck);
+            if (active) subscriptionCheck.run();
             if (active) standbyClockView.onResume(); else standbyClockView.onPause();
         }
         standbyClockView.setPageActive(active && page == PAGE_CLOCK);
         appDrawerView.setPageActive(active && page == PAGE_DRAWER);
         dashboard.setActive(active && page == PAGE_SYSTEM);
+        for (int i = 0; i < boards.size(); i++) boards.get(i).setActive(active && page == i + 3);
         schedulePageChange();
     }
     private SharedPreferences prefs;
@@ -186,7 +225,7 @@ public class LauncherActivity extends AppCompatActivity {
 
             @Override public void onNightChanged(boolean night) {
                 if (viewPager == null) return;
-                if (night && viewPager.getCurrentItem() == PAGE_SYSTEM) viewPager.setCurrentItem(PAGE_CLOCK, true);
+                if (night && viewPager.getCurrentItem() >= PAGE_SYSTEM) viewPager.setCurrentItem(PAGE_CLOCK, true);
                 schedulePageChange();
             }
             @Override
@@ -275,6 +314,11 @@ public class LauncherActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         applyScreenOrientation();
+        loadBoards();
+        if (BoardActivity.store(this).getBoolean("preview", false)) {
+            BoardActivity.store(this).edit().remove("preview").apply();
+            if (!boards.isEmpty()) viewPager.setCurrentItem(3, false);
+        }
         IntentFilter display = new IntentFilter(Intent.ACTION_SCREEN_ON);
         display.addAction(Intent.ACTION_SCREEN_OFF);
         registerReceiver(screenReceiver, display);
@@ -461,7 +505,7 @@ public class LauncherActivity extends AppCompatActivity {
             FrameLayout container = new FrameLayout(parent.getContext());
             container.setLayoutParams(new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            View content = viewType == PAGE_DRAWER ? appDrawerView : viewType == PAGE_SYSTEM ? dashboard : standbyClockView;
+            View content = viewType >= 3 ? boards.get(viewType - 3) : viewType == PAGE_DRAWER ? appDrawerView : viewType == PAGE_SYSTEM ? dashboard : standbyClockView;
             if (content.getParent() != null) {
                 ((ViewGroup) content.getParent()).removeView(content);
             }
@@ -475,7 +519,7 @@ public class LauncherActivity extends AppCompatActivity {
 
         @Override
         public int getItemCount() {
-            return 3;
+            return 3 + boards.size();
         }
 
         @Override

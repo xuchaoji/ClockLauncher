@@ -1,0 +1,7 @@
+{
+  "templates": [
+    {"name": "系统概览", "config": "official/system-overview.json"},
+    {"name": "极简时钟", "config": "official/minimal-clock.json"},
+    {"name": "公开接口示例", "config": "official/public-api.json"}
+  ]
+}

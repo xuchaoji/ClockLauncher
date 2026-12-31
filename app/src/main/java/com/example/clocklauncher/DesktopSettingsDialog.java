@@ -108,6 +108,10 @@ public final class DesktopSettingsDialog {
 
         column.addView(titleView("桌面设置"));
         column.addView(sectionView("外观与组件"));
+        addEntry(column, Icon.LAYOUT, "看板中心", "模板、编辑与同步", () -> {
+            categoryDialog.dismiss();
+            context.startActivity(new android.content.Intent(context, BoardActivity.class));
+        });
         addEntry(column, Icon.STATUS, "待机与分页", "左滑查看仪表盘", this::showStandbyOptions);
         addEntry(column, Icon.LAYOUT, "薄荷夜色", "推荐风格", this::confirmMintStyle);
         addEntry(column, Icon.CLOCK, "时钟样式", ClockPrefs.getDesktopFormat(prefs) + " · "
@@ -131,8 +135,9 @@ public final class DesktopSettingsDialog {
         column.addView(space(8));
         column.addView(button("恢复默认设置", false, v -> confirmRestoreDefaults()));
 
-        showDarkDialog("待机桌面设置", column, null, null);
+        categoryDialog = showDarkDialog("待机桌面设置", column, null, null);
     }
+    private AlertDialog categoryDialog;
 
     // ==================================================================
     //  1. 时钟样式

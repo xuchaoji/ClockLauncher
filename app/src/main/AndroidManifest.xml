@@ -30,6 +30,9 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".BoardActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+            android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".DesktopLayoutEditActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"

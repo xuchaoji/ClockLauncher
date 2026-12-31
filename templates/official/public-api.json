@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "name": "公开接口示例",
+  "sources": [
+    {"id": "github", "url": "https://api.github.com/repos/android/architecture-samples", "interval": 900}
+  ],
+  "metrics": [
+    {"id": "stars", "source": "github", "path": "$.stargazers_count"}
+  ],
+  "pages": [
+    {
+      "id": "project",
+      "title": "公开接口示例",
+      "widgets": [
+        {"type": "text", "title": "GitHub", "value": "android/architecture-samples", "color": "#F0F5F7", "position": {"x": 0, "y": 0, "w": 12, "h": 4}},
+        {"type": "metric", "title": "Stars · 点按刷新", "metric": "stars", "action": "refresh", "color": "#7BE1C3", "position": {"x": 0, "y": 4, "w": 12, "h": 8}}
+      ]
+    }
+  ]
+}

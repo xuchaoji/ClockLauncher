@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "name": "系统概览",
+  "pages": [
+    {
+      "id": "overview",
+      "title": "系统概览",
+      "widgets": [
+        {"type": "clock", "title": "本地时间", "color": "#F0F5F7", "position": {"x": 0, "y": 0, "w": 8, "h": 5}},
+        {"type": "metric", "title": "电量", "metric": "battery", "unit": "%", "color": "#7BE1C3", "position": {"x": 8, "y": 0, "w": 4, "h": 5}},
+        {"type": "lineChart", "title": "运行内存", "metric": "ram", "max": 100, "unit": "%", "color": "#91BBEA", "position": {"x": 0, "y": 5, "w": 6, "h": 7}},
+        {"type": "progress", "title": "存储占用", "metric": "storage", "max": 100, "unit": "%", "color": "#7BE1C3", "position": {"x": 6, "y": 5, "w": 6, "h": 7}}
+      ]
+    }
+  ]
+}

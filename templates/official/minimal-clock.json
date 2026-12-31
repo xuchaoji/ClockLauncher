@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "极简时钟",
+  "pages": [
+    {
+      "id": "minimal",
+      "title": "极简时钟",
+      "widgets": [
+        {"type": "clock", "title": "本地时间", "color": "#7BE1C3", "action": "clock", "position": {"x": 0, "y": 0, "w": 12, "h": 12}}
+      ]
+    }
+  ]
+}

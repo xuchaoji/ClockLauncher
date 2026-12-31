@@ -52,7 +52,16 @@ android {
     }
 }
 
+def boardAssets = tasks.register('prepareBoardAssets', Sync) {
+    from(rootProject.file('templates')) { into 'templates' }
+    from(rootProject.file('studio')) { include 'index.html', 'style.css', 'app.js'; into 'studio' }
+    into layout.buildDirectory.dir('generated/boardAssets')
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/boardAssets'))
+tasks.named('preBuild').configure { dependsOn boardAssets }
+
 dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'androidx.recyclerview:recyclerview:1.1.0'
