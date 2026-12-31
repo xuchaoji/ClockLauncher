@@ -1,0 +1,9 @@
+/exporter
+/clocklauncher-exporter
+/*.exe
+/state/
+/heartbeats/
+**/identity.json
+**/pair.json
+*.pem
+/.work/

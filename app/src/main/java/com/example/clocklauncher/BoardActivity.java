@@ -18,7 +18,14 @@ import okhttp3.Call;
 
 /** Phone is the final approval point. No imported JSON executes in the editor. */
 public final class BoardActivity extends Activity {
-    private static final int OPEN = 51, SAVE = 52;
+    private static final int OPEN = 51, SAVE = 52, BIND = 53;
+    private static final String SERVICES = "services";
+    private ServiceHub serviceHub;
+    private TextView connection, intervalLabel, preview;
+    private final Runnable serviceListener = this::updateConnection;
+    static void openServices(Context context) {
+        context.startActivity(new Intent(context, BoardActivity.class).putExtra(SERVICES, true));
+    }
     private static final Executor IO = Executors.newFixedThreadPool(2);
     private static final String LOCAL = "file:///android_asset/studio/index.html#local";
     private SharedPreferences prefs;
@@ -45,13 +52,17 @@ public final class BoardActivity extends Activity {
         getWindow().setStatusBarColor(DrawerUi.BG);
         getWindow().setNavigationBarColor(DrawerUi.BG);
         if (state != null) exporting = state.getString("exporting");
+        if (getIntent().getBooleanExtra(SERVICES,false)) {
+            serviceHub = new ServiceHub(this);
+            serviceHub.listen(serviceListener,true);
+        }
         showMenu();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("exporting", exporting);
     }
-    private void row(String text, Runnable action) {
+    private TextView row(String text, Runnable action) {
         TextView label = new TextView(this);
         label.setText(text);
         label.setTextColor(action == null ? DrawerUi.MINT : DrawerUi.TEXT);
@@ -64,6 +75,7 @@ public final class BoardActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,-2);
         lp.bottomMargin = dp(6);
         menu.addView(label,lp);
+        return label;
     }
     private void content(View view) {
         FrameLayout host = new FrameLayout(this);
@@ -79,14 +91,19 @@ public final class BoardActivity extends Activity {
         menu.setPadding(dp(18),dp(12),dp(18),dp(24));
         scroll.addView(menu);
         content(scroll);
+        if (serviceHub != null) {
+            showServiceSettings();
+            return;
+        }
         row("‹    看板中心", this::finish);
         String raw = prefs.getString("current", "");
         String title = "未启用 · 选择模板或创建看板";
-        if (!raw.isEmpty()) try { title = new BoardSpec(raw).root.optString("name") + "  ·  仪表盘后继续左滑"; }
+        if (!raw.isEmpty()) try { title = new BoardSpec(raw).root.optString("name") + (ServiceHub.pageEnabled(this) ? "  ·  服务监控后继续左滑" : "  ·  仪表盘后继续左滑"); }
         catch (Exception e) { title = "配置不可用，请恢复或重新导入"; }
         row(title, null);
         row("在手机上编辑", this::edit);
         row("局域网远程编辑  ·  10 分钟", this::remote);
+        row("服务数据源  ·  " + (ServiceBinding.exists(this) ? "已绑定" : "未绑定"), this::manageBinding);
         row("内置模板", null);
         try {
             JSONArray templates = new JSONObject(asset("catalog.json")).getJSONArray("templates");
@@ -166,6 +183,130 @@ public final class BoardActivity extends Activity {
             } catch (Exception ignored) { /* Never replace the last confirmed version on failure. */ }
         });
     }
+    private void showServiceSettings() {
+        row("‹    服务监控", this::finish).setTextSize(18);
+        boolean bound = ServiceBinding.exists(this);
+        connection = row("",null);
+        connection.setBackground(DrawerUi.rounded(0xFF101D21,dp(16)));
+        Switch enabled = new Switch(this);
+        enabled.setText("显示独立监控页");
+        enabled.setTextSize(16);
+        enabled.setTextColor(DrawerUi.TEXT);
+        enabled.setChecked(ServiceHub.pageEnabled(this));
+        enabled.setPadding(dp(16),dp(14),dp(16),dp(14));
+        enabled.setBackground(DrawerUi.feedback(DrawerUi.PANEL,dp(16)));
+        enabled.setThumbTintList(android.content.res.ColorStateList.valueOf(DrawerUi.MINT));
+        enabled.setTrackTintList(new android.content.res.ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked},new int[0]},new int[]{0xFF377C70,0xFF40505C}));
+        menu.addView(enabled,new LinearLayout.LayoutParams(-1,-2));
+        TextView note = row("开启后从时钟左滑两次进入，不替换自定义看板。亮屏且桌面在前台才会轮询。",null);
+        note.setTextColor(DrawerUi.DIM);
+        note.setTextSize(13);
+        preview = row("查看服务监控页  ›", () -> {
+            prefs.edit().putBoolean("previewServices",true).apply();
+            finish();
+        });
+        preview.setVisibility(enabled.isChecked() ? View.VISIBLE : View.GONE);
+        enabled.setOnCheckedChangeListener((v,checked) -> {
+            prefs.edit().putBoolean(ServiceHub.PAGE,checked).apply();
+            preview.setVisibility(checked ? View.VISIBLE : View.GONE);
+        });
+        intervalLabel = row("刷新间隔    " + ServiceHub.interval(this) + " 秒", this::chooseInterval);
+        if (bound) row("检测连接", this::restartServiceCheck);
+        row(bound ? "更换配对文件" : "绑定服务数据源", this::pickBinding);
+        if (bound) row("解除绑定", this::forgetBinding).setTextColor(0xFFFFAB9C);
+        else row("请先运行只读 Exporter，再导入它生成的 pair.json。仅接受本机或私网固定地址，配对信息不会随看板导出。",null).setTextColor(DrawerUi.DIM);
+        updateConnection();
+    }
+    private void chooseInterval() {
+        int[] choices = ServiceHub.INTERVALS;
+        String[] labels = new String[choices.length];
+        int selected = 0;
+        for (int i=0;i<choices.length;i++) {
+            labels[i] = choices[i] + " 秒";
+            if (choices[i] == ServiceHub.interval(this)) selected = i;
+        }
+        DrawerUi.show(DrawerUi.dialog(this).setTitle("刷新间隔").setSingleChoiceItems(labels,selected,(d,index) -> {
+            prefs.edit().putInt(ServiceHub.INTERVAL,choices[index]).apply();
+            intervalLabel.setText("刷新间隔    " + labels[index]);
+            serviceHub.reschedule();
+            d.dismiss();
+        }).setNegativeButton("取消",null).create(),DrawerUi.PANEL);
+    }
+    private void updateConnection() {
+        if (connection == null) return;
+        ServiceHub.Snapshot data = serviceHub.snapshot;
+        boolean bound = ServiceBinding.exists(this);
+        String state = !bound ? "未绑定" : serviceHub.error;
+        if (state == null && data != null) {
+            int healthy = 0;
+            long now = ServiceHub.now();
+            boolean stale = now-data.generated > 60 || data.generated > now+30;
+            for (ServiceHub.Entry item : data.entries) if ("healthy".equals(item.state(now,stale))) healthy++;
+            state = stale ? "数据已过期" : "已连接  ·  " + healthy + " / " + data.entries.size() + " 正常  ·  " + serviceHub.latency + " ms";
+        }
+        String when = data == null ? "—" : android.text.format.DateFormat.format("MM-dd HH:mm:ss",data.generated*1000).toString();
+        String endpoint = serviceHub.endpoint();
+        connection.setText(state + "\n最近更新    " + when + (endpoint.isEmpty() ? "" : "\n" + endpoint));
+        connection.setLineSpacing(dp(4),1);
+        connection.setTextColor(!bound ? DrawerUi.DIM : serviceHub.failures > 0 ? 0xFFFFBE79 : DrawerUi.MINT);
+    }
+    private void restartServiceCheck() {
+        if (serviceHub == null) return;
+        serviceHub.setActive(false);
+        if (resumed) serviceHub.setActive(true);
+    }
+    private boolean resumed;
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (serviceHub != null) serviceHub.setActive(true);
+    }
+    @Override protected void onPause() {
+        resumed = false;
+        if (serviceHub != null) serviceHub.setActive(false);
+        super.onPause();
+    }
+    private void pickBinding() {
+        try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),BIND); }
+        catch (ActivityNotFoundException e) { notice("未找到文件管理器"); }
+    }
+    private void forgetBinding() {
+        new AlertDialog.Builder(this).setTitle("清除手机上的配对信息？").setMessage("不会删除看板或停止 Exporter。")
+                .setPositiveButton("清除", (a,b) -> {
+                    if (serviceHub != null) serviceHub.setActive(false);
+                    IO.execute(() -> {
+                        try { ServiceBinding.forget(this); main.post(() -> { if (live()) { showMenu(); restartServiceCheck(); } }); }
+                        catch (Exception e) { main.post(() -> { if (live()) { notice("清除失败"); restartServiceCheck(); } }); }
+                    });
+                }).setNegativeButton("取消",null).show();
+    }
+    private void manageBinding() {
+        boolean bound = ServiceBinding.exists(this);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("只读服务数据源")
+                .setMessage("选择可信 Exporter 生成的 pair.json。仅支持本机或私网固定 IP，绑定独立于模板，凭据不会导出。使用服务列表时，亮屏且桌面在前台才会每 " + ServiceHub.interval(this) + " 秒更新。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton(bound ? "更换文件" : "选择文件", (d,w) -> pickBinding());
+        if (bound) dialog.setNeutralButton("解除绑定", (d,w) -> forgetBinding());
+        dialog.show();
+    }
+    private void approveBinding(ServiceBinding source) {
+        if (!live()) return;
+        new AlertDialog.Builder(this).setTitle("核对地址与证书指纹")
+                .setMessage(source.url + "\n\nSHA-256\n" + source.fingerprint + "\n\n请与受信任的提供器核对。确认后向此地址发送配对凭据，验证成功才保存。")
+                .setNegativeButton("取消",null).setPositiveButton("验证并绑定", (d,w) -> {
+                    AlertDialog wait = new AlertDialog.Builder(this).setMessage("正在验证服务…").setCancelable(false).show();
+                    IO.execute(() -> {
+                        try {
+                            new ServiceHub.Snapshot(BoardHttp.read(source.request(source.client())));
+                            source.save(this);
+                            main.post(() -> { if (live()) { wait.dismiss(); showMenu(); restartServiceCheck(); notice("已绑定服务数据源"); } });
+                        } catch (Exception e) {
+                            main.post(() -> { if (live()) { wait.dismiss(); notice("未绑定，请检查连接、证书、配对文件和设备时间"); } });
+                        }
+                    });
+                }).show();
+    }
     private void pick(boolean save) {
         Intent intent = new Intent(save ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE).setType(save ? "application/json" : "*/*");
@@ -184,7 +325,10 @@ public final class BoardActivity extends Activity {
         String outgoing = exporting;
         IO.execute(() -> {
             try {
-                if (code == OPEN) {
+                if (code == BIND) {
+                    ServiceBinding source = new ServiceBinding(BoardSpec.read(getContentResolver().openInputStream(uri)));
+                    main.post(() -> approveBinding(source));
+                } else if (code == OPEN) {
                     String raw = BoardSpec.read(getContentResolver().openInputStream(uri));
                     main.post(() -> review(raw));
                 } else if (code == SAVE && outgoing != null) {
@@ -205,6 +349,7 @@ public final class BoardActivity extends Activity {
         try {
             BoardSpec spec = new BoardSpec(json);
             StringBuilder info = new StringBuilder("将替换自定义页面，不影响原时钟和系统仪表盘。\n");
+            if (spec.hasServices) info.append("包含服务列表：使用手机单独绑定的数据源，桌面前台每 ").append(ServiceHub.interval(this)).append(" 秒更新。\n");
             if (!subscription.isEmpty()) info.append("订阅：").append(URIText(subscription)).append("\n桌面前台每小时检查一次，在看板中心确认后更新。\n");
             else if (prefs.contains("subscription")) info.append("本地替换将取消原订阅。\n");
             for (int i = 0; i < spec.pages.length(); i++) {

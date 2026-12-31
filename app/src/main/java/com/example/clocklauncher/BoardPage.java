@@ -38,8 +38,12 @@ final class BoardPage extends FrameLayout {
     private CpuSampler cpu;
     private int margin, top;
 
-    BoardPage(Context c, BoardSpec spec, int index, Runnable home, Runnable next, SourceCache cache) {
+    private final ServiceHub services;
+    private boolean monitors;
+    boolean hasServices() { return monitors; }
+    BoardPage(Context c, BoardSpec spec, int index, Runnable home, Runnable next, SourceCache cache, ServiceHub services) {
         super(c);
+        this.services = services;
         this.spec = spec;
         this.home = home;
         this.next = next;
@@ -58,7 +62,8 @@ final class BoardPage extends FrameLayout {
             Tile tile = new Tile(c, list.optJSONObject(i));
             tiles.add(tile);
             addView(tile);
-            if (!tile.type.equals("text") && !tile.type.equals("clock")) used.add(tile.metric);
+            if (tile.type.equals("serviceList")) monitors = true;
+            else if (!tile.type.equals("text") && !tile.type.equals("clock")) used.add(tile.metric);
         }
     }
 
@@ -190,7 +195,7 @@ final class BoardPage extends FrameLayout {
                 margin + dp(56), top + dp(28), paint);
     }
 
-    private final class Tile extends View {
+    private final class Tile extends FrameLayout {
         final JSONObject widget;
         final String type, metric;
         final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -207,6 +212,12 @@ final class BoardPage extends FrameLayout {
             metric = obj.optString("metric");
             accent = Color.parseColor(obj.optString("color", "#7BE1C3"));
             label = type.equals("text") ? obj.optString("value") : "—";
+            setWillNotDraw(false);
+            if (type.equals("serviceList")) {
+                addView(new ServicePanel(c, services, widget.optString("title"), accent,
+                        widget.optString("action"), home, next), new LayoutParams(-1,-1));
+                return;
+            }
             setContentDescription(obj.optString("title") + " " + label);
             if (obj.has("action")) {
                 setForeground(DrawerUi.feedback(Color.TRANSPARENT, dp(18)));
@@ -247,6 +258,7 @@ final class BoardPage extends FrameLayout {
             c.drawText(text, left, y - (pen.ascent() + pen.descent()) / 2, pen);
         }
         @Override protected void onDraw(Canvas c) {
+            if (type.equals("serviceList")) return;
             float w = getWidth(), h = getHeight(), pad = Math.min(dp(15), Math.min(w * .1f, h * .15f));
             float span = w - 2 * pad;
             pen.setStyle(Paint.Style.FILL);

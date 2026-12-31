@@ -76,6 +76,14 @@ def check_file(path, name=None):
         board = load(path)
         validate(board)
         require(name is None or name == board['name'], 'catalog name mismatch')
+        if name is not None and path.name == 'service-monitor.json':
+            # This stock template is portable. Never ship a provider binding or other source.
+            require('sources' not in board and 'metrics' not in board, 'service template must be offline')
+            widgets = board['pages'][0]['widgets']
+            require(len(board['pages']) == 1 and len(widgets) == 1 and
+                    widgets[0]['type'] == 'serviceList' and
+                    widgets[0]['position'] == {'x': 0, 'y': 0, 'w': 12, 'h': 12},
+                    'expected a single full-page service list')
     except (ValueError, OSError, RecursionError) as exc:
         raise ValueError(f'{path.name}: {exc}') from exc
     print(f'OK: {path.name}')

@@ -65,7 +65,7 @@
       "additionalProperties": false,
       "required": ["type", "title", "position"],
       "properties": {
-        "type": {"enum": ["clock", "text", "metric", "status", "lineChart", "progress"]},
+        "type": {"enum": ["clock", "text", "metric", "status", "lineChart", "progress", "serviceList"]},
         "title": {"$ref": "#/$defs/title"},
         "value": {"type": "string", "maxLength": 120, "pattern": "[^\\u0000-\\u0020]"},
         "metric": {"$ref": "#/$defs/id"},
@@ -77,7 +77,17 @@
       },
       "allOf": [
         {"if": {"properties": {"type": {"const": "text"}}}, "then": {"required": ["value"]}},
-        {"if": {"properties": {"type": {"enum": ["clock", "text"]}}}, "else": {"required": ["metric"]}}
+        {"if": {"properties": {"type": {"enum": ["metric", "status", "lineChart", "progress"]}}}, "then": {"required": ["metric"]}},
+        {
+          "if": {"properties": {"type": {"const": "serviceList"}}},
+          "then": {
+            "description": "服务列表使用手机上单独绑定的只读 Exporter，模板不得提供连接信息或指标。",
+            "properties": {
+              "metric": false, "value": false, "max": false, "unit": false,
+              "position": {"properties": {"w": {"minimum": 6}, "h": {"minimum": 6}}}
+            }
+          }
+        }
       ]
     }
   }

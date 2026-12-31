@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "服务监控",
+  "pages": [
+    {
+      "id": "services",
+      "title": "服务监控",
+      "widgets": [
+        {"type": "serviceList", "title": "服务状态", "color": "#7BE1C3", "position": {"x": 0, "y": 0, "w": 12, "h": 12}}
+      ]
+    }
+  ]
+}

@@ -21,6 +21,7 @@ final class BoardSpec {
     final JSONObject root;
     final JSONArray pages, sources, metrics;
     final String raw;
+    boolean hasServices;
     private final Set<String> ids = new HashSet<>();
     private final Set<String> bindings = new HashSet<>(LOCAL);
 
@@ -150,9 +151,12 @@ final class BoardSpec {
         keys(w, "type", "title", "value", "metric", "unit", "max", "color", "position", "action");
         text(w, "title", 1, 40);
         String type = text(w, "type", 1, 12);
-        check(type.matches("clock|text|metric|status|lineChart|progress"), "未知组件");
+        check(type.matches("clock|text|metric|status|lineChart|progress|serviceList"), "未知组件");
+        boolean services = type.equals("serviceList");
+        hasServices |= services;
+        if (services) keys(w, "type", "title", "position", "color", "action");
         if (type.equals("text") || w.has("value")) text(w, "value", 1, 120);
-        if ((!type.equals("text") && !type.equals("clock")) || w.has("metric"))
+        if ((!type.equals("text") && !type.equals("clock") && !services) || w.has("metric"))
             check(bindings.contains(text(w, "metric", 1, 32)), "指标未定义");
         if (w.has("unit")) text(w, "unit", 0, 12);
         if (w.has("color")) check(text(w, "color", 7, 7).matches("#[0-9a-fA-F]{6}"), "颜色需为 #RRGGBB");
@@ -162,6 +166,7 @@ final class BoardSpec {
         keys(pos, "x", "y", "w", "h");
         int x = integer(pos, "x", 0, 10), y = integer(pos, "y", 0, 10);
         int width = integer(pos, "w", 2, 12 - x), height = integer(pos, "h", 2, 12 - y);
+        if (services) check(width >= 6 && height >= 6, "服务列表最小为 6 × 6");
         for (int col = x; col < x + width; col++) for (int row = y; row < y + height; row++) {
             check(!grid[col][row], "组件位置重叠");
             grid[col][row] = true;

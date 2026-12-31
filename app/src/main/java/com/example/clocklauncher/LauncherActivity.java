@@ -40,6 +40,7 @@ public class LauncherActivity extends AppCompatActivity {
     /** 应用列表页（显示状态栏）。 */
     private static final int PAGE_DRAWER = 0;
     private static final int PAGE_SYSTEM = 2;
+    private static final int PAGE_SERVICES = PAGE_SYSTEM + 1;
     /** 应用列表页状态栏配色，与列表背景保持一致。 */
     private static final int DRAWER_STATUS_BAR_COLOR = DrawerUi.BG;
 
@@ -47,11 +48,18 @@ public class LauncherActivity extends AppCompatActivity {
     private StandbyClockView standbyClockView;
     private AppDrawerView appDrawerView;
     private SystemDashboardView dashboard;
+    private ServiceHub services;
+    private ServiceDashboardView servicePage;
+    private int boardStart() { return servicePage == null ? PAGE_SERVICES : PAGE_SERVICES + 1; }
     private final java.util.List<BoardPage> boards = new java.util.ArrayList<>();
     private String boardJson = "";
     private void loadBoards() {
         String raw = BoardActivity.store(this).getString("current", "");
-        if (raw.equals(boardJson)) return;
+        boolean enabled = ServiceHub.pageEnabled(this);
+        if (raw.equals(boardJson) && enabled == (servicePage != null)) return;
+        if (!enabled) servicePage = null;
+        else if (servicePage == null) servicePage = new ServiceDashboardView(this, services,
+                () -> viewPager.setCurrentItem(PAGE_CLOCK, true));
         for (BoardPage board : boards) board.setActive(false);
         boards.clear();
         boardJson = raw;
@@ -60,9 +68,9 @@ public class LauncherActivity extends AppCompatActivity {
                 BoardSpec spec = new BoardSpec(raw);
                 BoardPage.SourceCache cache = new BoardPage.SourceCache();
                 for (int i = 0; i < spec.pages.length(); i++) {
-                    int target = i + 1 == spec.pages.length() ? PAGE_CLOCK : i + 4;
+                    int target = i + 1 == spec.pages.length() ? PAGE_CLOCK : i + boardStart() + 1;
                     boards.add(new BoardPage(this, spec, i, () -> viewPager.setCurrentItem(PAGE_CLOCK, true),
-                            () -> viewPager.setCurrentItem(target, true), cache));
+                            () -> viewPager.setCurrentItem(target, true), cache, services));
                 }
             } catch (Exception invalid) {
                 boards.clear();
@@ -88,7 +96,7 @@ public class LauncherActivity extends AppCompatActivity {
         if (viewPager.getCurrentItem() >= PAGE_SYSTEM) {
             int next = viewPager.getCurrentItem() + 1;
             boolean cycle = this.prefs.getBoolean(DesktopConfig.KEY_CYCLE, false) && !standbyClockView.isNight();
-            viewPager.setCurrentItem(cycle && next < 3 + boards.size() ? next : PAGE_CLOCK, true);
+            viewPager.setCurrentItem(cycle && next < boardStart() + boards.size() ? next : PAGE_CLOCK, true);
         }
         else if (viewPager.getCurrentItem() == PAGE_CLOCK && !standbyClockView.isNight()) {
             viewPager.setCurrentItem(PAGE_SYSTEM, true);
@@ -130,7 +138,13 @@ public class LauncherActivity extends AppCompatActivity {
         standbyClockView.setPageActive(active && page == PAGE_CLOCK);
         appDrawerView.setPageActive(active && page == PAGE_DRAWER);
         dashboard.setActive(active && page == PAGE_SYSTEM);
-        for (int i = 0; i < boards.size(); i++) boards.get(i).setActive(active && page == i + 3);
+        boolean monitor = servicePage != null;
+        for (int i = 0; i < boards.size(); i++) {
+            BoardPage board = boards.get(i);
+            board.setActive(active && page == i + boardStart());
+            monitor |= board.hasServices();
+        }
+        services.setActive(active && monitor);
         schedulePageChange();
     }
     private SharedPreferences prefs;
@@ -156,6 +170,7 @@ public class LauncherActivity extends AppCompatActivity {
         standbyClockView = new StandbyClockView(this);
         appDrawerView = new AppDrawerView(this);
         appDrawerView.setPageActive(false);
+        services = new ServiceHub(this);
         dashboard = new SystemDashboardView(this);
         dashboard.setOnBack(() -> viewPager.setCurrentItem(PAGE_CLOCK, true));
 
@@ -317,7 +332,10 @@ public class LauncherActivity extends AppCompatActivity {
         loadBoards();
         if (BoardActivity.store(this).getBoolean("preview", false)) {
             BoardActivity.store(this).edit().remove("preview").apply();
-            if (!boards.isEmpty()) viewPager.setCurrentItem(3, false);
+            if (!boards.isEmpty()) viewPager.setCurrentItem(boardStart(), false);
+        } else if (BoardActivity.store(this).getBoolean("previewServices", false)) {
+            BoardActivity.store(this).edit().remove("previewServices").apply();
+            if (servicePage != null) viewPager.setCurrentItem(PAGE_SERVICES, false);
         }
         IntentFilter display = new IntentFilter(Intent.ACTION_SCREEN_ON);
         display.addAction(Intent.ACTION_SCREEN_OFF);
@@ -505,7 +523,11 @@ public class LauncherActivity extends AppCompatActivity {
             FrameLayout container = new FrameLayout(parent.getContext());
             container.setLayoutParams(new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            View content = viewType >= 3 ? boards.get(viewType - 3) : viewType == PAGE_DRAWER ? appDrawerView : viewType == PAGE_SYSTEM ? dashboard : standbyClockView;
+            View content;
+            if (viewType >= boardStart()) content = boards.get(viewType - boardStart());
+            else if (viewType == PAGE_SERVICES) content = servicePage;
+            else if (viewType == PAGE_DRAWER) content = appDrawerView;
+            else content = viewType == PAGE_SYSTEM ? dashboard : standbyClockView;
             if (content.getParent() != null) {
                 ((ViewGroup) content.getParent()).removeView(content);
             }
@@ -519,7 +541,7 @@ public class LauncherActivity extends AppCompatActivity {
 
         @Override
         public int getItemCount() {
-            return 3 + boards.size();
+            return boardStart() + boards.size();
         }
 
         @Override

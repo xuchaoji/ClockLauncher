@@ -1,6 +1,8 @@
 'use strict';
 (() => {
-  const types = {clock:['时钟','◷'], text:['文本','T'], metric:['数值','№'], progress:['进度','▰'], lineChart:['曲线','∿'], status:['状态','◉']};
+  const types = {clock:['时钟','◷'], text:['文本','T'], metric:['数值','№'], progress:['进度','▰'], lineChart:['曲线','∿'], status:['状态','◉'], serviceList:['服务列表','☷']};
+  const minimum = type => type==='serviceList' ? 6 : 2;
+  const usesMetric = type => !['clock','text','serviceList'].includes(type);
   const builtins = {battery:['电量',82,'%'], ram:['内存',61,'%'], cpuTemp:['温度',39,'°C'], storage:['存储',42,'%'], download:['下载',128,' KiB/s'], upload:['上传',64,' KiB/s'], uptime:['运行时间',3600,'s']};
   const actions = {'':'不操作', refresh:'刷新', clock:'返回时钟', next:'下一页'};
   const keys = obj => Object.keys(obj);
@@ -21,8 +23,9 @@
         && /\.[a-z]{2,63}$/i.test(host) && host.split('.').every(x => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(x));
     } catch { return false; }
   }
-  function fits(p, widgets, skip) {
-    return integer(p.x,0,10) && integer(p.y,0,10) && integer(p.w,2,12-p.x) && integer(p.h,2,12-p.y)
+  function fits(p, widgets, type, skip) {
+    const min=minimum(type);
+    return integer(p.x,0,12-min) && integer(p.y,0,12-min) && integer(p.w,min,12-p.x) && integer(p.h,min,12-p.y)
       && widgets.every(({position:q},i) => i===skip || p.x+p.w<=q.x || p.y+p.h<=q.y || q.x+q.w<=p.x || q.y+q.h<=p.y);
   }
   function validate(c) {
@@ -56,10 +59,12 @@
         const tag = page.title+' / 组件 '+(j+1)+'：';
         record(w,['type','title','position','value','metric','unit','max','color','action'],tag);
         check(keys(types).includes(w.type),tag+'未知类型'); check(string(w.title,40),tag+'标题需为 1–40 个字符');
+        if (w.type==='serviceList') record(w,['type','title','position','color','action'],tag+'服务列表');
         record(w.position,['x','y','w','h'],tag+'位置');
-        check(fits(w.position,placed),tag+'请检查边界、重叠和尺寸（至少 2 × 2）'); placed.push(w);
+        const min=minimum(w.type);
+        check(fits(w.position,placed,w.type),tag+`请检查边界、重叠和尺寸（至少 ${min} × ${min}）`); placed.push(w);
         if (w.value!==undefined || w.type==='text') check(string(w.value,120),tag+'文本需为 1–120 个字符');
-        if (w.metric!==undefined || !['text','clock'].includes(w.type)) check(metrics.has(w.metric),tag+'请选择可用指标');
+        if (w.metric!==undefined || usesMetric(w.type)) check(metrics.has(w.metric),tag+'请选择可用指标');
         if (w.unit!==undefined) check(typeof w.unit==='string' && Array.from(w.unit).length<=12,tag+'单位最多 12 个字符');
         if (w.max!==undefined) check(Number.isFinite(w.max) && w.max>0 && w.max<=1e12,tag+'最大值必须大于零且不超过 10¹²');
         if (w.color!==undefined) check(typeof w.color==='string' && /^#[a-fA-F0-9]{6}$/.test(w.color),tag+'颜色格式为 #RRGGBB');
@@ -144,16 +149,24 @@
     },[del]);
   };
   for (const [type,[name,symbol]] of Object.entries(types)) {
-    const b=button('',()=>addWidget(type)); b.append(node('b',symbol),node('span',name)); $('types').append(b);
+    const b=button('',()=>addWidget(type)); b.dataset.type=type; b.append(node('b',symbol),node('span',name)); $('types').append(b);
   }
   function addWidget(type) {
     if(widgets().length>=24) return notify('单页最多 24 个组件');
-    for(const [w,h] of [[4,4],[4,3],[3,3],[2,2]]) for(let y=0;y<=12-h;y++) for(let x=0;x<=12-w;x++) {
-      if (!fits({x,y,w,h},widgets())) continue;
-      const extra = type==='clock'?{}:type==='text'?{value:'今天也要好好生活'}:{metric:'battery',unit:'%'};
+    const sizes = type==='serviceList' ? [[12,8],[6,8],[6,6]] : [[4,4],[4,3],[3,3],[2,2]];
+    for(const [w,h] of sizes) for(let y=0;y<=12-h;y++) for(let x=0;x<=12-w;x++) {
+      if (!fits({x,y,w,h},widgets(),type)) continue;
+      const extra = usesMetric(type)?{metric:'battery',unit:'%'}:type==='text'?{value:'今天也要好好生活'}:{};
       edit(()=>{ widgets().push(widget(type,types[type][0],x,y,w,h,extra)); selected=widgets().length-1; }); return;
     }
-    notify('没有连续的 2 × 2 空间，请缩小现有组件或添加页面');
+    if(type==='serviceList' && config.pages.length<5) {
+      return modal('新建服务监控页？',[node('p','当前页没有连续的 6 × 6 空间。可新建整页服务列表，应用后需在手机上单独绑定只读 Exporter。')],'新建页面',()=>edit(()=>{
+        config.pages.push({id:newId(),title:'服务监控',widgets:[widget(type,'服务状态',0,0,12,12)]});
+        pageIndex=config.pages.length-1; selected=0;
+      }));
+    }
+    const min=minimum(type);
+    notify(`没有连续的 ${min} × ${min} 空间，请缩小现有组件或添加页面`);
   }
   $('remove').onclick=()=>edit(()=>{widgets().splice(selected,1); selected=Math.max(0,selected-1);});
   function inspector() {
@@ -175,7 +188,8 @@
     }
     add('标题','title',{maxLength:40,full:true});
     if(w.type==='text') add('正文','value',{maxLength:120,full:true});
-    if(!['text','clock'].includes(w.type)) {
+    if(w.type==='serviceList') fields.append(node('p','此处仅使用模拟数据。请在手机上单独绑定只读 Exporter；所有服务列表共用这一个数据提供器。连接地址与凭据不随模板导出。','quiet full-width'));
+    if(usesMetric(w.type)) {
       const list=Object.fromEntries([...Object.entries(builtins).map(([k,[title]])=>[k,title]),...(config.metrics||[]).map(m=>[m.id,m.id])]);
       add('绑定指标','metric',{list,full:true}); add('单位','unit',{maxLength:12});
       add('最大值','max',{type:'number',step:'any',max:1e12,placeholder:'100'});
@@ -183,7 +197,8 @@
     add('强调色','color',{type:'color',fallback:'#7be1c3'}); add('轻触动作','action',{list:actions});
     const grid=node('div',undefined,'grid'); fields.append(grid);
     for(const [k,title] of Object.entries({x:'列 X',y:'行 Y',w:'宽 W',h:'高 H'})) {
-      const min=k==='w'||k==='h'?2:0; add(title,k,{type:'number',min,max:min+10},grid);
+      const dim=k==='w'||k==='h';
+      add(title,k,{type:'number',min:dim?minimum(w.type):0,max:dim?12:12-minimum(w.type)},grid);
     }
   }
   function position(b,p) {
@@ -200,7 +215,16 @@
     b.setAttribute('aria-pressed',i===selected); b.title=w.title; b.style.setProperty('--accent',w.color||'#7be1c3');
     const v=keys(builtins).includes(w.metric)?builtins[w.metric][1]:42;
     const text=w.type==='clock'?'09:41:28':w.type==='text'?w.value:(w.type==='status'?'●  ':'')+v+(w.unit||'');
-    b.append(node('span',w.title),node('strong',text));
+    b.append(node('span',w.title));
+    if(w.type==='serviceList') {
+      const list=node('div',undefined,'service-rows');
+      for (const [name,state] of [['Web 服务','正常'],['数据库','正常'],['后台任务','异常']]) {
+        const row=node('div');
+        row.append(node('span',name),node('b',state,state==='正常'?'ok':'warn'));
+        list.append(row);
+      }
+      b.append(list);
+    } else b.append(node('strong',text));
     if(w.type==='progress') {
       const bar=node('i'), fill=node('b'); fill.style.width=Math.min(100,100*v/(w.max||100))+'%'; bar.append(fill); b.append(bar);
     }
@@ -222,9 +246,9 @@
     b.onpointermove=e=>{
       if(!drag || drag.id!==e.pointerId) return;
       const p={...w.position}, dx=Math.round(12*(e.clientX-drag.x)/drag.rect.width),dy=Math.round(12*(e.clientY-drag.y)/drag.rect.height);
-      if(drag.resize){ p.w=Math.max(2,Math.min(12-p.x,p.w+dx)); p.h=Math.max(2,Math.min(12-p.y,p.h+dy)); }
+      if(drag.resize){ const min=minimum(w.type); p.w=Math.max(min,Math.min(12-p.x,p.w+dx)); p.h=Math.max(min,Math.min(12-p.y,p.h+dy)); }
       else {p.x=Math.max(0,Math.min(12-p.w,p.x+dx));p.y=Math.max(0,Math.min(12-p.h,p.y+dy));}
-      drag.p=p; b.classList.toggle('bad',!fits(p,widgets(),i)); position(b,p);
+      drag.p=p; b.classList.toggle('bad',!fits(p,widgets(),w.type,i)); position(b,p);
     };
     b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{
       if(!drag || drag.id!==e.pointerId) return;

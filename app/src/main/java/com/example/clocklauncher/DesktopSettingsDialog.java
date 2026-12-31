@@ -112,6 +112,11 @@ public final class DesktopSettingsDialog {
             categoryDialog.dismiss();
             context.startActivity(new android.content.Intent(context, BoardActivity.class));
         });
+        addEntry(column, Icon.STATUS, "服务监控", ServiceHub.pageEnabled(context)
+                ? (ServiceBinding.exists(context) ? "已开启 · " + ServiceHub.interval(context) + " 秒" : "待绑定") : "独立页未开启", () -> {
+            categoryDialog.dismiss();
+            BoardActivity.openServices(context);
+        });
         addEntry(column, Icon.STATUS, "待机与分页", "左滑查看仪表盘", this::showStandbyOptions);
         addEntry(column, Icon.LAYOUT, "薄荷夜色", "推荐风格", this::confirmMintStyle);
         addEntry(column, Icon.CLOCK, "时钟样式", ClockPrefs.getDesktopFormat(prefs) + " · "
